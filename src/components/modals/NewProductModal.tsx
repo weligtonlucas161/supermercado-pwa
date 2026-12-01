@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { X, Package, Plus, Barcode, Sparkles } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { sanitizeText, sanitizeBarcode, sanitizeIdentifier, validatePositiveInt, validateNonNegativeNumber } from '../../utils/security';
-import { autoClassifyProduct } from '../../utils/productCategorizer';
+import { autoClassifyProduct, beautifyProductName } from '../../utils/productCategorizer';
 
 interface NewProductModalProps {
   isOpen: boolean;
@@ -80,9 +80,20 @@ export const NewProductModal: React.FC<NewProductModalProps> = ({ isOpen, onClos
         <form onSubmit={handleSubmit} className="mt-4 space-y-3">
           {/* Nome */}
           <div>
-            <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase block mb-1">
-              Nome do Produto
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                Nome do Produto
+              </label>
+              {name.trim().length >= 3 && (
+                <button
+                  type="button"
+                  onClick={() => setName(prev => beautifyProductName(prev))}
+                  className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1 hover:underline cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3" /> Padronizar nome
+                </button>
+              )}
+            </div>
             <input
               type="text"
               placeholder="Ex: Refrigerante Coca-Cola Lata 350ml"

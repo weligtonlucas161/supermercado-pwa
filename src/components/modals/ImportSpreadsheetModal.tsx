@@ -31,7 +31,7 @@ import {
 import { encryptProductList } from '../../utils/crypto';
 import { triggerScanBeep } from '../../utils/haptics';
 import { sanitizeSpreadsheetCell, sanitizeIdentifier, sanitizeBarcode, validatePositiveInt } from '../../utils/security';
-import { resolveCategory, detectProductBrand, type CategoryRules } from '../../utils/productCategorizer';
+import { resolveCategory, detectProductBrand, beautifyProductName, type CategoryRules } from '../../utils/productCategorizer';
 
 interface ImportSpreadsheetModalProps {
   isOpen: boolean;
@@ -81,6 +81,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
   });
   const [mappedItems, setMappedItems] = useState<SpreadsheetProductItem[]>([]);
   const [customCategoryRules, setCustomCategoryRules] = useState<CategoryRules>({});
+  const [autoBeautifyNames, setAutoBeautifyNames] = useState(true);
 
   // Estados da Etapa 3: Criptografia Local (AES-GCM 256 bits)
   const [encryptionProgress, setEncryptionProgress] = useState(0);
@@ -245,7 +246,8 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
     setor = selectedSetor,
     sRow = startRow,
     eRow = endRow,
-    matrix = allMatrixRows
+    matrix = allMatrixRows,
+    cleanNames = autoBeautifyNames
   ) => {
     if (currentColMap.name === -1 || currentColMap.ean === -1 || currentColMap.quantity === -1) {
       return [];
@@ -259,7 +261,8 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
 
     const items: SpreadsheetProductItem[] = targetSlice.map((row) => {
       // 1. Descrição do produto (sanitizada contra XSS, SQLi e Formula Injection)
-      const name = currentColMap.name >= 0 ? sanitizeSpreadsheetCell(row[currentColMap.name], 200) : '';
+      const rawName = currentColMap.name >= 0 ? sanitizeSpreadsheetCell(row[currentColMap.name], 200) : '';
+      const name = rawName ? (cleanNames ? beautifyProductName(rawName) : rawName) : '';
       // 2. Código de fornecedor
       const supplierCode = currentColMap.supplierCode >= 0 ? sanitizeIdentifier(row[currentColMap.supplierCode], 32) : '';
       // 3. Código reduzido
@@ -285,6 +288,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
 
       return {
         name,
+        rawName: rawName && rawName !== name ? rawName : undefined,
         supplierCode,
         reducedCode,
         ean,
@@ -847,6 +851,28 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
               </div>
             </div>
 
+            {/* PADRONIZAÇÃO AUTOMÁTICA DE NOMES */}
+            <label className="p-3.5 rounded-2xl bg-emerald-500/5 border border-emerald-500/20 flex items-center justify-between gap-3 cursor-pointer">
+              <div className="space-y-0.5">
+                <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                  Embelezar e padronizar nomes automaticamente
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                  Remove códigos internos, símbolos (*, #) e siglas de caixa/unidade (UN, CX, C/12), expandindo abreviações para nomes limpos.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={autoBeautifyNames}
+                onChange={e => {
+                  const next = e.target.checked;
+                  setAutoBeautifyNames(next);
+                  setMappedItems(updateMappedItems(colMap, selectedSetor, startRow, endRow, allMatrixRows, next));
+                }}
+                className="w-5 h-5 rounded text-emerald-600 cursor-pointer shrink-0"
+              />
+            </label>
+
             {/* TABELA DE CONFERÊNCIA DOS ITENS MAPEADOS */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -875,7 +901,14 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {mappedItems.map((item, idx) => (
                       <tr key={idx} className={item.isValid ? '' : 'bg-rose-500/10 text-rose-600'}>
-                        <td className="p-2 font-bold truncate max-w-[150px]">{item.name || 'NÃO INFORMADO'}</td>
+                        <td className="p-2 max-w-[200px]">
+                          <div className="font-bold truncate">{item.name || 'NÃO INFORMADO'}</div>
+                          {item.rawName && (
+                            <div className="text-[10px] text-slate-400 truncate" title={item.rawName}>
+                              Antes: {item.rawName}
+                            </div>
+                          )}
+                        </td>
                         <td className="p-2">
                           <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded whitespace-nowrap ${
                             item.department === 'Outros'

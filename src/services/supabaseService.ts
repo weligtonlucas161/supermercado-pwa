@@ -39,6 +39,13 @@ import {
   type ProductCategory,
 } from '../utils/productCategorizer';
 import {
+  compileSearchEntry,
+  normalizeSearchCode,
+  scoreProductSearchMatch,
+  stripLeadingZeros,
+  type CompiledSearchEntry,
+} from '../utils/productSearch';
+import {
   SUPABASE_STORAGE_KEYS,
   getDbClient,
   getDbConfig,
@@ -1402,6 +1409,8 @@ export async function uploadEncryptedProductsRealtime(
       }
     }
 
+    invalidateStoreSearchIndex(lojaId);
+
     // 3. Registrar auditoria criptografada em 'app_logs' (Script 06)
     try {
       await client.from('app_logs').insert({
@@ -1603,6 +1612,135 @@ export interface FetchStockPaginatedResult {
   hasMore: boolean;
 }
 
+interface StoreSearchIndex {
+  lojaId: string;
+  loadedAt: number;
+  entries: Array<{ product: Product; compiled: CompiledSearchEntry }>;
+  byEan: Map<string, Product>;
+  bySecondaryEan: Map<string, Product>;
+  byPlu: Map<string, Product>;
+  bySupplier: Map<string, Product>;
+}
+
+const STORE_SEARCH_INDEX_TTL_MS = 120_000;
+const storeSearchIndexCache = new Map<string, StoreSearchIndex>();
+const inFlightStoreSearchLoads = new Map<string, Promise<StoreSearchIndex>>();
+
+export function invalidateStoreSearchIndex(lojaId?: string): void {
+  if (!lojaId) {
+    storeSearchIndexCache.clear();
+    return;
+  }
+  const cleanLojaId = sanitizeIdentifier(lojaId, 64);
+  if (cleanLojaId) {
+    storeSearchIndexCache.delete(cleanLojaId);
+  }
+}
+
+function buildStoreSearchIndex(lojaId: string, products: Product[]): StoreSearchIndex {
+  const entries: Array<{ product: Product; compiled: CompiledSearchEntry }> = [];
+  const byEan = new Map<string, Product>();
+  const bySecondaryEan = new Map<string, Product>();
+  const byPlu = new Map<string, Product>();
+  const bySupplier = new Map<string, Product>();
+
+  for (const product of products) {
+    const compiled = compileSearchEntry(product);
+    entries.push({ product, compiled });
+
+    if (compiled.normEan) {
+      if (!byEan.has(compiled.normEan)) byEan.set(compiled.normEan, product);
+      if (compiled.trimEan && !byEan.has(compiled.trimEan)) byEan.set(compiled.trimEan, product);
+    }
+    if (compiled.normSecEan) {
+      if (!bySecondaryEan.has(compiled.normSecEan)) bySecondaryEan.set(compiled.normSecEan, product);
+      const trimSec = stripLeadingZeros(compiled.normSecEan);
+      if (trimSec && !bySecondaryEan.has(trimSec)) bySecondaryEan.set(trimSec, product);
+    }
+    if (compiled.normPlu) {
+      if (!byPlu.has(compiled.normPlu)) byPlu.set(compiled.normPlu, product);
+      if (compiled.trimPlu && !byPlu.has(compiled.trimPlu)) byPlu.set(compiled.trimPlu, product);
+    }
+    if (compiled.normSupplier) {
+      if (!bySupplier.has(compiled.normSupplier)) bySupplier.set(compiled.normSupplier, product);
+      if (compiled.trimSupplier && !bySupplier.has(compiled.trimSupplier)) bySupplier.set(compiled.trimSupplier, product);
+    }
+  }
+
+  return {
+    lojaId,
+    loadedAt: Date.now(),
+    entries,
+    byEan,
+    bySecondaryEan,
+    byPlu,
+    bySupplier,
+  };
+}
+
+async function getOrLoadStoreSearchIndex(
+  cleanLojaId: string,
+  signal?: AbortSignal
+): Promise<StoreSearchIndex> {
+  signal?.throwIfAborted();
+  const cached = storeSearchIndexCache.get(cleanLojaId);
+  if (cached && Date.now() - cached.loadedAt <= STORE_SEARCH_INDEX_TTL_MS) {
+    return cached;
+  }
+
+  let loader = inFlightStoreSearchLoads.get(cleanLojaId);
+  if (!loader) {
+    loader = (async () => {
+      if (!client || !isSupabaseConfigured()) {
+        return buildStoreSearchIndex(cleanLojaId, []);
+      }
+
+      const PRODUCT_COLUMNS =
+        'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em';
+      const loaded: Product[] = [];
+      const chunkSize = 500;
+      let lastId: string | undefined;
+
+      while (true) {
+        let chunkQuery = client
+          .from('produtos')
+          .select(PRODUCT_COLUMNS)
+          .eq('loja_id', cleanLojaId)
+          .order('id', { ascending: true })
+          .limit(chunkSize);
+        if (lastId !== undefined) chunkQuery = chunkQuery.gt('id', lastId);
+        const { data: chunk, error: chunkError } = await chunkQuery;
+        if (chunkError) {
+          console.warn('Erro ao indexar catálogo da loja:', chunkError.message);
+          throw new Error('Falha ao consultar o estoque filtrado; dados anteriores preservados.');
+        }
+        const rows = (chunk || []) as Record<string, unknown>[];
+        for (const row of rows) {
+          loaded.push(mapProductRow(row, cleanLojaId));
+        }
+        if (rows.length < chunkSize) break;
+        lastId = String(rows[rows.length - 1].id || '');
+        if (typeof window !== 'undefined') {
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+        }
+      }
+
+      const built = buildStoreSearchIndex(cleanLojaId, loaded);
+      storeSearchIndexCache.set(cleanLojaId, built);
+      return built;
+    })().finally(() => {
+      if (inFlightStoreSearchLoads.get(cleanLojaId) === loader) {
+        inFlightStoreSearchLoads.delete(cleanLojaId);
+      }
+    });
+    inFlightStoreSearchLoads.set(cleanLojaId, loader);
+  }
+
+  const index = await loader;
+  signal?.throwIfAborted();
+  return index;
+}
+
 /**
  * Consulta o estoque com paginação (.range), projeção estrita de colunas
  * e filtros aplicados diretamente no Supabase / PostgreSQL.
@@ -1652,14 +1790,12 @@ export async function fetchStockPaginatedFromSupabase(
               filtered = filtered.filter((p: any) => (p.stock ?? p.quantidade ?? 0) <= (p.minStock ?? 10));
             }
             if (params.searchTerm && params.searchTerm.trim()) {
-              const term = params.searchTerm.toLowerCase().trim();
-              filtered = filtered.filter((p: any) => {
-                const name = (p.name || p.nome || '').toLowerCase();
-                const ean = (p.ean || p.codigo_barras || '').toLowerCase();
-                const plu = (p.reducedCode || p.plu || '').toLowerCase();
-                const forn = (p.supplierCode || p.codigo_fornecedor || '').toLowerCase();
-                return name.includes(term) || ean.includes(term) || plu.includes(term) || forn.includes(term);
-              });
+              const q = params.searchTerm.trim();
+              filtered = filtered
+                .map((p: any) => ({ p, score: scoreProductSearchMatch(p, q) }))
+                .filter((entry: { score: number }) => entry.score > 0)
+                .sort((a: { score: number }, b: { score: number }) => b.score - a.score)
+                .map((entry: { p: any }) => entry.p);
             }
             // Sort
             if (params.sortBy === 'qtd-desc') {
@@ -1736,8 +1872,9 @@ export async function fetchStockPaginatedFromSupabase(
   }
 
   // Campos de produto são cifrados com IV aleatório. SQL não pode comparar
-  // codigo_fornecedor/nome cifrados com o texto informado pelo usuário.
-  // Para filtros de conteúdo, varremos em lotes e filtramos após descriptografar.
+  // codigo_fornecedor/plu/nome cifrados diretamente. Usamos índice em memória com TTL
+  // por loja (carregado uma única vez e invalidado em qualquer alteração),
+  // garantindo buscas instantâneas por nome, EAN, 2º EAN, código reduzido e fornecedor.
   const from = page * pageSize;
   const needsDecryptedFiltering = Boolean(
     params.codigoFornecedor !== undefined ||
@@ -1748,63 +1885,48 @@ export async function fetchStockPaginatedFromSupabase(
     (params.sortBy && !['default', 'qtd-asc', 'qtd-desc'].includes(params.sortBy))
   );
   if (needsDecryptedFiltering) {
-    const matched: Product[] = [];
-    const needsLocalSort = Boolean(params.sortBy && params.sortBy !== 'default');
-    let totalMatches = 0;
-    const chunkSize = 500;
-    let lastId: string | undefined;
-    const term = params.searchTerm?.trim().toLocaleLowerCase('pt-BR') || '';
-    while (true) {
-      params.signal?.throwIfAborted();
-      let chunkQuery = client.from('produtos')
-        .select(PRODUCT_COLUMNS).eq('loja_id', cleanLojaId)
-        .order('id', { ascending: true }).limit(chunkSize);
-      if (params.onlyRuptures) chunkQuery = chunkQuery.lte('quantidade', 10);
-      if (lastId !== undefined) chunkQuery = chunkQuery.gt('id', lastId);
-      if (params.signal) chunkQuery = chunkQuery.abortSignal(params.signal);
-      const { data: chunk, error: chunkError } = await chunkQuery;
-      params.signal?.throwIfAborted();
-      if (chunkError) {
-        console.warn('Erro ao buscar lote de estoque cifrado:', chunkError.message);
-        throw new Error('Falha ao consultar o estoque filtrado; dados anteriores preservados.');
+    const index = await getOrLoadStoreSearchIndex(cleanLojaId, params.signal);
+    const term = params.searchTerm?.trim() || '';
+    const scoredMatches: Array<{ product: Product; score: number }> = [];
+
+    for (const entry of index.entries) {
+      const p = entry.product;
+      if (params.onlyRuptures && p.stock > 10) continue;
+      if (params.codigoFornecedor !== undefined &&
+          !((Boolean(codigoFornecedor) && String(p.supplierCode || '').trim() === codigoFornecedor) ||
+            (Boolean(nomeFornecedor) && String(p.name || '').toLocaleLowerCase('pt-BR').includes(nomeFornecedor)))) continue;
+      if (params.category && params.category !== 'all' && p.category !== params.category) continue;
+      if (params.department && params.department !== 'all') {
+        const dep = p.department || 'Outros';
+        if (params.department === 'Outros' ? dep !== 'Outros' : dep !== params.department) continue;
       }
-      const rows = chunk || [];
-      for (const row of rows) {
-        const p = mapProductRow(row as Record<string, unknown>, cleanLojaId);
-        if (params.codigoFornecedor !== undefined &&
-            !((Boolean(codigoFornecedor) && String(p.supplierCode || '').trim() === codigoFornecedor) ||
-              (Boolean(nomeFornecedor) && String(p.name || '').toLocaleLowerCase('pt-BR').includes(nomeFornecedor)))) continue;
-        if (params.category && params.category !== 'all' && p.category !== params.category) continue;
-        if (params.department && params.department !== 'all') {
-          const dep = p.department || 'Outros';
-          if (params.department === 'Outros' ? dep !== 'Outros' : dep !== params.department) continue;
-        }
-        if (term && ![p.name, p.ean, p.reducedCode, p.supplierCode]
-          .some(v => String(v || '').toLocaleLowerCase('pt-BR').includes(term))) continue;
-        if (needsLocalSort || (totalMatches >= from && totalMatches < from + pageSize)) {
-          matched.push(p);
-        }
-        totalMatches++;
-      }
-      if (rows.length < chunkSize) break;
-      lastId = rows[rows.length - 1].id;
-      // Permite que a interface responda entre lotes enquanto filtros cifrados
-      // ainda precisam ser avaliados no cliente. Evita longos bloqueios da UI.
-      if (typeof window !== 'undefined') {
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-      }
+
+      const score = term ? scoreProductSearchMatch(p, term, entry.compiled) : 1;
+      if (score <= 0) continue;
+      scoredMatches.push({ product: p, score });
     }
-    switch (params.sortBy) {
-      case 'qtd-desc': matched.sort((a,b) => b.stock - a.stock); break;
-      case 'qtd-asc': matched.sort((a,b) => a.stock - b.stock); break;
-      case 'name-asc': matched.sort((a,b) => a.name.localeCompare(b.name, 'pt-BR')); break;
-      case 'name-desc': matched.sort((a,b) => b.name.localeCompare(a.name, 'pt-BR')); break;
-      case 'forn-asc': matched.sort((a,b) => (a.supplierCode || '').localeCompare(b.supplierCode || '', 'pt-BR')); break;
+
+    if (params.sortBy === 'qtd-desc') {
+      scoredMatches.sort((a, b) => b.product.stock - a.product.stock);
+    } else if (params.sortBy === 'qtd-asc') {
+      scoredMatches.sort((a, b) => a.product.stock - b.product.stock);
+    } else if (params.sortBy === 'name-asc') {
+      scoredMatches.sort((a, b) => a.product.name.localeCompare(b.product.name, 'pt-BR'));
+    } else if (params.sortBy === 'name-desc') {
+      scoredMatches.sort((a, b) => b.product.name.localeCompare(a.product.name, 'pt-BR'));
+    } else if (params.sortBy === 'forn-asc') {
+      scoredMatches.sort((a, b) => (a.product.supplierCode || '').localeCompare(b.product.supplierCode || '', 'pt-BR'));
+    } else if (term) {
+      scoredMatches.sort((a, b) => b.score - a.score || a.product.name.localeCompare(b.product.name, 'pt-BR'));
     }
+
+    const totalMatches = scoredMatches.length;
+    const pageItems = scoredMatches.slice(from, from + pageSize).map(m => m.product);
     return {
-      items: needsLocalSort ? matched.slice(from, from + pageSize) : matched,
+      items: pageItems,
       totalCount: totalMatches,
-      page, pageSize,
+      page,
+      pageSize,
       hasMore: from + pageSize < totalMatches,
     };
   }
@@ -1931,11 +2053,12 @@ export async function findProductByCodeFromSupabase(
         if (raw) {
           const parsed = JSON.parse(raw) as Product[];
           if (Array.isArray(parsed)) {
-            const lower = rawTerm.toLowerCase();
-            return parsed.find(p =>
-              p.loja_id === cleanLojaId &&
-              (p.ean === cleanCode || p.secondaryEan === cleanCode || p.reducedCode?.toLowerCase() === lower || p.name?.toLowerCase().includes(lower))
-            ) || null;
+            const scoped = parsed.filter(p => p.loja_id === cleanLojaId);
+            const ranked = scoped
+              .map(p => ({ p, score: scoreProductSearchMatch(p, rawTerm) }))
+              .filter(entry => entry.score > 0)
+              .sort((a, b) => b.score - a.score);
+            return ranked[0]?.p || null;
           }
         }
       } catch {
@@ -1965,15 +2088,33 @@ export async function findProductByCodeFromSupabase(
     }
   }
 
-  // 2. Fallback para 2º EAN, PLU ou trecho de nome via paginação interrompível
-  const res = await fetchStockPaginatedFromSupabase({
-    lojaId: cleanLojaId,
-    page: 0,
-    pageSize: 1,
-    searchTerm: rawTerm,
-    signal,
-  });
-  return res.items[0] || null;
+  // 2. Lookup O(1) via índice em memória (EAN, 2º EAN, Reduzido/PLU, Fornecedor) + busca ranqueada por nome
+  const index = await getOrLoadStoreSearchIndex(cleanLojaId, signal);
+  const normCode = normalizeSearchCode(rawTerm);
+  const trimCode = stripLeadingZeros(normCode);
+  if (normCode) {
+    const exactMatch =
+      index.byEan.get(normCode) ||
+      (trimCode ? index.byEan.get(trimCode) : undefined) ||
+      index.bySecondaryEan.get(normCode) ||
+      (trimCode ? index.bySecondaryEan.get(trimCode) : undefined) ||
+      index.byPlu.get(normCode) ||
+      (trimCode ? index.byPlu.get(trimCode) : undefined) ||
+      index.bySupplier.get(normCode) ||
+      (trimCode ? index.bySupplier.get(trimCode) : undefined);
+    if (exactMatch) return exactMatch;
+  }
+
+  let bestProduct: Product | null = null;
+  let bestScore = 0;
+  for (const entry of index.entries) {
+    const score = scoreProductSearchMatch(entry.product, rawTerm, entry.compiled);
+    if (score > bestScore) {
+      bestScore = score;
+      bestProduct = entry.product;
+    }
+  }
+  return bestProduct;
 }
 
 export interface DashboardStockSummary {
@@ -2233,6 +2374,7 @@ export function subscribeToProductsRealtime(
           invalidateProductIndex(cleanLojaId);
           invalidateCatalogIndex();
           invalidateStockCache(cleanLojaId);
+          invalidateStoreSearchIndex(cleanLojaId);
 
           const type = (
             payload.eventType === 'DELETE'
@@ -2326,6 +2468,7 @@ export async function syncOfflineQueueToSupabase(
     invalidateProductIndex(lojaId);
     invalidateCatalogIndex();
     invalidateStockCache(lojaId);
+    invalidateStoreSearchIndex(lojaId);
   }
   return completed;
 }
@@ -4080,6 +4223,7 @@ export async function updateProductInSupabase(
     const { error } = await query;
 
     if (error) throw error;
+    invalidateStoreSearchIndex(cleanLojaId || undefined);
     return { success: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

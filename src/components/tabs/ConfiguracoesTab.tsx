@@ -29,6 +29,11 @@ import { SETORES_DISPONIVEIS, SetorLoja } from '../../types';
 import { PatchNotesModal } from '../modals/PatchNotesModal';
 import { TermsModal } from '../modals/TermsModal';
 import { triggerScanBeep } from '../../utils/haptics';
+import {
+  listPasskeys,
+  registerPasskey,
+  supportsPlatformDeviceUnlock,
+} from '../../services/passkeyService';
 
 export const ConfiguracoesTab: React.FC = () => {
   const { 
@@ -62,29 +67,61 @@ export const ConfiguracoesTab: React.FC = () => {
     }
   };
 
-  // Detecção não invasiva: nunca solicita biometria sem consentimento.
-  // Suporte WebAuthn não significa que uma digital/face esteja cadastrada.
+  // Detecção não invasiva + leitura da quantidade de chaves cadastradas
   const [passkeySupport, setPasskeySupport] = useState<'checking' | 'available' | 'unavailable'>('checking');
+  const [passkeyCount, setPasskeyCount] = useState<number | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyNotice, setPasskeyNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
   useEffect(() => {
     let active = true;
     const check = async () => {
-      const supported = window.isSecureContext &&
-        typeof PublicKeyCredential !== 'undefined' &&
-        typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function';
-      if (!supported) {
-        if (active) setPasskeySupport('unavailable');
+      const available = await supportsPlatformDeviceUnlock();
+      if (!active) return;
+      if (!available) {
+        setPasskeySupport('unavailable');
         return;
       }
-      try {
-        const available = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-        if (active) setPasskeySupport(available ? 'available' : 'unavailable');
-      } catch {
-        if (active) setPasskeySupport('unavailable');
+      setPasskeySupport('available');
+      if (currentUser?.id) {
+        try {
+          const count = await listPasskeys();
+          if (active) setPasskeyCount(count);
+        } catch {
+          if (active) setPasskeyCount(null);
+        }
       }
     };
     void check();
     return () => { active = false; };
-  }, []);
+  }, [currentUser?.id]);
+
+  const handleRegisterPasskey = async () => {
+    if (passkeyBusy || passkeySupport !== 'available') return;
+    setPasskeyBusy(true);
+    setPasskeyNotice(null);
+    try {
+      await registerPasskey(currentUser?.matricula);
+      if (currentUser?.id) {
+        localStorage.setItem(`superpwa_passkey_prompt_${currentUser.id}`, 'enabled');
+      }
+      const nextCount = await listPasskeys().catch(() => (passkeyCount ?? 0) + 1);
+      setPasskeyCount(nextCount);
+      triggerScanBeep(true);
+      setPasskeyNotice({
+        type: 'success',
+        message: 'Chave de acesso ativada! Nos próximos acessos você poderá entrar usando o desbloqueio deste aparelho.',
+      });
+    } catch (err) {
+      triggerScanBeep(false);
+      setPasskeyNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Não foi possível cadastrar a chave de acesso.',
+      });
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
 
   // Estados de Alteração de Senha
   const [currentPasswordInput, setCurrentPasswordInput] = useState('');
@@ -236,21 +273,62 @@ export const ConfiguracoesTab: React.FC = () => {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3.5 space-y-2" aria-live="polite">
-          <div className="flex items-center gap-2">
-            <Fingerprint className="w-5 h-5 text-emerald-600" aria-hidden="true" />
-            <span className="text-sm font-bold text-slate-900 dark:text-white">Chave de acesso (biometria ou reconhecimento facial)</span>
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-4 space-y-3" aria-live="polite">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Fingerprint className="w-5 h-5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              <span className="text-sm font-bold text-slate-900 dark:text-white">
+                Chave de acesso (desbloqueio do aparelho)
+              </span>
+            </div>
+            {typeof passkeyCount === 'number' && (
+              <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full border ${
+                passkeyCount > 0
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              }`}>
+                {passkeyCount > 0 ? `${passkeyCount} chave(s) ativa(s)` : 'Nenhuma chave ativa'}
+              </span>
+            )}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {passkeySupport === 'checking' ? 'Verificando compatibilidade do dispositivo...' :
-              passkeySupport === 'available' ? 'Este dispositivo oferece um autenticador seguro compatível com WebAuthn.' :
-              'Este navegador ou dispositivo não oferece um autenticador de plataforma compatível.'}
+
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            {passkeySupport === 'checking'
+              ? 'Verificando compatibilidade do dispositivo...'
+              : passkeySupport === 'available'
+                ? 'Use a impressão digital, reconhecimento facial ou PIN/senha de desbloqueio do dispositivo para entrar rapidamente sem digitar a senha.'
+                : 'Este navegador ou dispositivo não oferece um autenticador de plataforma compatível com chaves de acesso.'}
           </p>
-          <p className="text-xs text-amber-700 dark:text-amber-300">
-            O cadastro de chaves de acesso estará disponível após a integração segura com o servidor. Sua matrícula e senha continuam funcionando normalmente.
-          </p>
-          <button type="button" disabled className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-500 text-xs font-semibold cursor-not-allowed" title="Aguardando validação de passkeys no servidor">
-            Ativar chave de acesso (em preparação)
+
+          {passkeyNotice && (
+            <div className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
+              passkeyNotice.type === 'success'
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
+                : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20'
+            }`}>
+              {passkeyNotice.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{passkeyNotice.message}</span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={passkeySupport !== 'available' || passkeyBusy}
+            onClick={() => void handleRegisterPasskey()}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm shadow-emerald-600/20 flex items-center gap-2 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Fingerprint className="w-4 h-4" />
+            <span>
+              {passkeyBusy
+                ? 'Aguardando confirmação no aparelho...'
+                : passkeyCount && passkeyCount > 0
+                  ? 'Adicionar chave neste aparelho'
+                  : 'Ativar chave de acesso neste aparelho'}
+            </span>
           </button>
         </div>
 

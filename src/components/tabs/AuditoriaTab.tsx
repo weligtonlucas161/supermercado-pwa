@@ -48,6 +48,7 @@ import { useApp } from '../../context/AppContext';
 import { SETORES_DISPONIVEIS, SetorLoja, Product, AuditItem } from '../../types';
 import { triggerScanBeep } from '../../utils/haptics';
 import { exportAuditReportToPDF } from '../../utils/pdfExport';
+import { matchesExactProductCode, matchesProductSearch } from '../../utils/productSearch';
 import { useBarcodeDetector } from '../../hooks/useBarcodeDetector';
 import {
   fetchActiveAuditSessions,
@@ -324,36 +325,17 @@ export const AuditoriaTab: React.FC = () => {
   // Listas Otimizadas para Renderização Leve (Zero Lag no DOM)
   const filteredPendentes = useMemo(() => {
     if (!listSearchQuery.trim()) return pendentes;
-    const q = listSearchQuery.toLowerCase().trim();
-    return pendentes.filter(p =>
-      (p.name || '').toLowerCase().includes(q) ||
-      (p.ean || '').includes(q) ||
-      (p.reducedCode || '').includes(q) ||
-      (p.supplierCode || '').includes(q)
-    );
+    return pendentes.filter(p => matchesProductSearch(p, listSearchQuery));
   }, [pendentes, listSearchQuery]);
 
   const filteredConfirmados = useMemo(() => {
     if (!listSearchQuery.trim()) return confirmados;
-    const q = listSearchQuery.toLowerCase().trim();
-    return confirmados.filter(c =>
-      (c.name || '').toLowerCase().includes(q) ||
-      (c.ean || '').includes(q) ||
-      (c.reducedCode || '').includes(q) ||
-      (c.supplierCode || '').includes(q) ||
-      (c.scannedBy || '').toLowerCase().includes(q)
-    );
+    return confirmados.filter(c => matchesProductSearch(c, listSearchQuery));
   }, [confirmados, listSearchQuery]);
 
   const filteredRupturas = useMemo(() => {
     if (!listSearchQuery.trim()) return activeSessionRupturas;
-    const q = listSearchQuery.toLowerCase().trim();
-    return activeSessionRupturas.filter(r =>
-      (r.name || '').toLowerCase().includes(q) ||
-      (r.ean || '').includes(q) ||
-      (r.reducedCode || '').includes(q) ||
-      (r.supplierCode || '').includes(q)
-    );
+    return activeSessionRupturas.filter(r => matchesProductSearch(r, listSearchQuery));
   }, [activeSessionRupturas, listSearchQuery]);
 
   // Verifica se o operador atual é o criador da sessão ativa
@@ -619,18 +601,7 @@ export const AuditoriaTab: React.FC = () => {
     const currentConfirmados = confirmadosRef.current;
 
     // 1. Verifica se o produto está na lista de PENDENTES
-    const pendingIndex = currentPendentes.findIndex(p => {
-      const pEan = (p.ean || '').replace(/[^0-9A-Za-z]/g, '').trim();
-      const pRed = (p.reducedCode || '').replace(/[^0-9A-Za-z]/g, '').trim();
-      const pSup = (p.supplierCode || '').replace(/[^0-9A-Za-z]/g, '').trim();
-      return (
-        pEan === cleanEan ||
-        pEan.endsWith(cleanEan) ||
-        cleanEan.endsWith(pEan) ||
-        pRed === cleanEan ||
-        pSup === cleanEan
-      );
-    });
+    const pendingIndex = currentPendentes.findIndex(p => matchesExactProductCode(p, cleanEan));
 
     if (pendingIndex >= 0) {
       const foundProduct = currentPendentes[pendingIndex];
@@ -697,11 +668,7 @@ export const AuditoriaTab: React.FC = () => {
     }
 
     // 2. Verifica se já foi confirmado anteriormente
-    const alreadyConfirmed = currentConfirmados.find(c => {
-      const cEan = (c.ean || '').replace(/[^0-9A-Za-z]/g, '').trim();
-      const cRed = (c.reducedCode || '').replace(/[^0-9A-Za-z]/g, '').trim();
-      return cEan === cleanEan || cEan.endsWith(cleanEan) || cleanEan.endsWith(cEan) || cRed === cleanEan;
-    });
+    const alreadyConfirmed = currentConfirmados.find(c => matchesExactProductCode(c, cleanEan));
 
     if (alreadyConfirmed) {
       const isOtherOperator = alreadyConfirmed.scannedBy && 
@@ -1512,14 +1479,10 @@ export const AuditoriaTab: React.FC = () => {
 
     const pendingList = selectedAuditForModal.pendingList || [];
     const itemIndex = pendingList.findIndex(p => {
-      const pEan = (p.ean || '').replace(/[^0-9A-Za-z]/g, '').trim();
-      const pRed = (p.reducedCode || '').replace(/[^0-9A-Za-z]/g, '').trim();
-      const pSup = (p.supplierCode || '').replace(/[^0-9A-Za-z]/g, '').trim();
-      const matchesScanned = pEan === cleanEan || pEan.endsWith(cleanEan) || cleanEan.endsWith(pEan) || pRed === cleanEan || pSup === cleanEan;
+      const matchesScanned = matchesExactProductCode(p, cleanEan);
       if (!matchesScanned) return false;
       if (expectedItemEan) {
-        const cleanExpected = expectedItemEan.replace(/[^0-9A-Za-z]/g, '').trim();
-        return pEan === cleanExpected;
+        return matchesExactProductCode({ ean: p.ean }, expectedItemEan);
       }
       return true;
     });

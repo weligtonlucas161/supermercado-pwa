@@ -39,6 +39,7 @@ import {
   showPWAPushNotification,
 } from '../utils/chatUtils';
 import { autoClassifyProduct } from '../utils/productCategorizer';
+import { matchesExactProductCode } from '../utils/productSearch';
 import {
   buildExpiredLockKey,
   loadProcessedExpiredLocks,
@@ -94,7 +95,8 @@ import {
   lockProductInSupabase,
   unlockProductInSupabase,
   updateProductInSupabase,
-  fetchAuditReportsFromDatabase
+  fetchAuditReportsFromDatabase,
+  invalidateStoreSearchIndex
 } from '../services/supabaseService';
 
 interface AppContextType {
@@ -129,7 +131,7 @@ interface AppContextType {
   isSaasAdmin: boolean;
   isGerente: boolean;
   login: (matricula: string, senha: string) => Promise<{ success: boolean; message?: string }>;
-  loginWithPasskey: () => Promise<{ success: boolean; message?: string }>;
+  loginWithPasskey: (matriculaHint?: string) => Promise<{ success: boolean; message?: string }>;
   logout: (force?: boolean) => void;
   disconnectedMessage: string | null;
   clearDisconnectedMessage: () => void;
@@ -571,10 +573,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDisconnectedMessage(null);
     return finishLogin(await loginUser(matricula, senha));
   };
-  const loginWithPasskey = async () => {
+  const loginWithPasskey = async (matriculaHint?: string) => {
     setDisconnectedMessage(null);
     try {
-      return finishLogin(await authenticateWithPasskey() as LoginResult);
+      return finishLogin(await authenticateWithPasskey(matriculaHint) as LoginResult);
     } catch (error) {
       return { success: false, message: error instanceof Error ? error.message : 'Falha ao usar a chave de acesso.' };
     }
@@ -684,6 +686,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isInventoryLocked && !force) return;
     productSyncGeneration.current++;
     catalogReady.current = '';
+    invalidateStoreSearchIndex();
     void logoutUser();
     setCurrentUser(null);
     setIsAuthenticated(false);
@@ -851,10 +854,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const lojaId = currentUser?.loja_id || operator.loja_id;
     const raw = code.trim();
     if (!lojaId || !raw) return null;
-    const clean = raw.replace(/[^0-9A-Za-z]/g, '');
     const inMemory = products.find(p =>
-      p.loja_id === lojaId &&
-      (p.ean === clean || p.secondaryEan === clean || p.reducedCode?.toLowerCase() === raw.toLowerCase())
+      p.loja_id === lojaId && matchesExactProductCode(p, raw)
     );
     if (inMemory) return inMemory;
     const remoteRaw = await findProductByCodeFromSupabase(lojaId, raw);

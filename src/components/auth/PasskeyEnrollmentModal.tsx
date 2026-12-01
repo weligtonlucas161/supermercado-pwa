@@ -1,51 +1,194 @@
 import React, { useEffect, useState } from 'react';
-import { Fingerprint, X } from 'lucide-react';
-import { listPasskeys, registerPasskey, supportsPasskeys } from '../../services/passkeyService';
+import { CheckCircle2, Fingerprint, ShieldCheck, Smartphone, X } from 'lucide-react';
+import {
+  listPasskeys,
+  registerPasskey,
+  setLastPasskeyMatricula,
+  supportsPasskeys,
+  supportsPlatformDeviceUnlock,
+} from '../../services/passkeyService';
 
-export function PasskeyEnrollmentModal({ userId, firstLogin }: { userId: string; firstLogin: boolean }) {
+interface PasskeyEnrollmentModalProps {
+  userId: string;
+  matricula?: string;
+  userName?: string;
+  firstLogin: boolean;
+  justCompletedFirstLogin?: boolean;
+  onPromptHandled?: () => void;
+}
+
+export function PasskeyEnrollmentModal({
+  userId,
+  matricula,
+  userName,
+  firstLogin,
+  justCompletedFirstLogin = false,
+  onPromptHandled,
+}: PasskeyEnrollmentModalProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
+
   useEffect(() => {
     let cancelled = false;
-    setOpen(false);
-    if (firstLogin || !supportsPasskeys() || !userId) return;
-    const key = `superpwa_passkey_prompt_${userId}`;
-    if (localStorage.getItem(key)) return;
-    void listPasskeys().then(count => {
-      if (!cancelled && count === 0) setOpen(true);
-    }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [userId, firstLogin]);
+    setSuccess(false);
+    setError('');
+
+    if (firstLogin || !supportsPasskeys() || !userId) {
+      setOpen(false);
+      return;
+    }
+
+    const promptKey = `superpwa_passkey_prompt_${userId}`;
+    const storedStatus = localStorage.getItem(promptKey);
+    if (!justCompletedFirstLogin && storedStatus) {
+      setOpen(false);
+      return;
+    }
+
+    const checkAndOpen = async () => {
+      const hasPlatformUnlock = await supportsPlatformDeviceUnlock();
+      if (cancelled || !hasPlatformUnlock) return;
+
+      try {
+        const count = await listPasskeys();
+        if (cancelled) return;
+        if (count === 0) {
+          setOpen(true);
+        } else {
+          localStorage.setItem(promptKey, 'enabled');
+          if (justCompletedFirstLogin) onPromptHandled?.();
+        }
+      } catch {
+        // Após finalizar o primeiro acesso, exibe o convite de configuração mesmo se a checagem prévia falhar
+        if (!cancelled && justCompletedFirstLogin && storedStatus !== 'enabled') {
+          setOpen(true);
+        }
+      }
+    };
+
+    void checkAndOpen();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, firstLogin, justCompletedFirstLogin, onPromptHandled]);
+
   if (!open) return null;
+
   const dismiss = () => {
     localStorage.setItem(`superpwa_passkey_prompt_${userId}`, 'dismissed');
     setOpen(false);
+    onPromptHandled?.();
   };
+
   const enroll = async () => {
     setBusy(true);
     setError('');
     try {
-      await registerPasskey();
+      await registerPasskey(matricula);
       localStorage.setItem(`superpwa_passkey_prompt_${userId}`, 'enabled');
-      setOpen(false);
+      if (matricula) setLastPasskeyMatricula(matricula);
+      setSuccess(true);
+      window.setTimeout(() => {
+        setOpen(false);
+        onPromptHandled?.();
+      }, 1100);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Não foi possível criar a chave.');
-    } finally { setBusy(false); }
+      setError(e instanceof Error ? e.message : 'Não foi possível ativar a chave de acesso neste aparelho.');
+    } finally {
+      setBusy(false);
+    }
   };
+
   return (
-    <div className="fixed inset-0 z-[120] bg-black/70 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="passkey-title">
-      <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-6 shadow-2xl space-y-4">
-        <div className="flex justify-between items-start">
-          <Fingerprint className="w-10 h-10 text-emerald-600" aria-hidden="true" />
-          <button type="button" onClick={dismiss} aria-label="Agora não"><X /></button>
+    <div
+      className="fixed inset-0 z-[120] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="passkey-title"
+    >
+      <div className="relative w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-6 sm:p-7 shadow-2xl space-y-5">
+        <button
+          type="button"
+          onClick={dismiss}
+          disabled={busy}
+          aria-label="Fechar"
+          className="absolute top-4 right-4 p-2 rounded-2xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        <div className="text-center space-y-2">
+          <div className="w-14 h-14 mx-auto rounded-3xl flex items-center justify-center text-white shadow-lg ring-4 bg-gradient-to-tr from-emerald-600 to-teal-500 shadow-emerald-600/30 ring-emerald-500/15">
+            {success ? <CheckCircle2 className="w-7 h-7" /> : <Fingerprint className="w-7 h-7" />}
+          </div>
+          <div>
+            <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+              Desbloqueio do Aparelho
+            </span>
+            <h2 id="passkey-title" className="text-lg font-black text-slate-900 dark:text-white mt-1.5">
+              {success ? 'Chave de acesso ativada!' : 'Ativar acesso rápido por biometria ou PIN'}
+            </h2>
+            {userName && (
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Conta: <strong className="text-slate-700 dark:text-slate-200">{userName}</strong>
+                {matricula ? ` (${matricula})` : ''}
+              </p>
+            )}
+          </div>
         </div>
-        <h2 id="passkey-title" className="text-xl font-bold">Deseja ativar sua chave de acesso?</h2>
-        <p className="text-sm text-slate-600 dark:text-slate-300">Nos próximos acessos, use a digital, o rosto ou o desbloqueio seguro do aparelho, sem digitar sua senha.</p>
-        <p className="text-xs text-slate-500">A ativação é opcional. Seus dados biométricos permanecem no dispositivo. Mantenha um método de recuperação de conta.</p>
-        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-        <button type="button" onClick={() => void enroll()} disabled={busy} className="w-full rounded-xl bg-emerald-600 p-3 font-semibold text-white disabled:opacity-50">{busy ? 'Aguardando confirmação...' : 'Ativar chave de acesso'}</button>
-        <button type="button" onClick={dismiss} disabled={busy} className="w-full rounded-xl p-2 text-sm text-slate-600 dark:text-slate-300">Agora não</button>
+
+        <div className="space-y-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 p-4 text-xs text-slate-600 dark:text-slate-300">
+          <div className="flex items-start gap-2.5">
+            <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              Use a <strong>impressão digital</strong>, <strong>reconhecimento facial</strong> ou o{' '}
+              <strong>PIN / senha de desbloqueio</strong> deste aparelho para entrar nos próximos acessos sem precisar digitar sua senha.
+            </p>
+          </div>
+          <div className="flex items-start gap-2.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Seus dados biométricos nunca saem do dispositivo. Sua matrícula e senha continuam funcionando normalmente.
+            </p>
+          </div>
+        </div>
+
+        {error && (
+          <p role="alert" className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-xs font-medium text-rose-700 dark:text-rose-300">
+            {error}
+          </p>
+        )}
+
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => void enroll()}
+            disabled={busy || success}
+            className="w-full min-h-[44px] py-3 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-sm shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+          >
+            <Fingerprint className="w-5 h-5" />
+            <span>
+              {success
+                ? 'Chave configurada!'
+                : busy
+                  ? 'Aguardando desbloqueio do aparelho...'
+                  : 'Ativar chave de acesso agora'}
+            </span>
+          </button>
+
+          {!success && (
+            <button
+              type="button"
+              onClick={dismiss}
+              disabled={busy}
+              className="w-full min-h-[44px] rounded-2xl p-2.5 text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+            >
+              Configurar depois em Ajustes
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

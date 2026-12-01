@@ -100,7 +100,7 @@ export const NewValidityModal: React.FC<NewValidityModalProps> = ({ isOpen, onCl
                 <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Buscar EAN ou nome no catálogo..."
+                  placeholder="Buscar por nome, EAN, reduzido ou fornecedor..."
                   value={lookupQuery}
                   onChange={e => setLookupQuery(e.target.value)}
                   onKeyDown={e => {

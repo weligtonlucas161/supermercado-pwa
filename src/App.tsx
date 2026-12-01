@@ -43,7 +43,16 @@ function AppContent() {
 
   // Modal de Alteração de Senha no Primeiro Login com opção de fechar
   const [isFirstLoginDismissed, setIsFirstLoginDismissed] = useState(false);
+  const [justCompletedFirstLogin, setJustCompletedFirstLogin] = useState(false);
   const showFirstLoginModal = Boolean(currentUser && currentUser.primeiro_login) && !isFirstLoginDismissed;
+
+  const handleFirstLoginPasswordChanged = async (newPassword: string, newEmail?: string) => {
+    const res = await updateUserPassword(newPassword, newEmail);
+    if (res.success) {
+      setJustCompletedFirstLogin(true);
+    }
+    return res;
+  };
 
   // Presença leve: um único ping/minuto por sessão; nunca consulta catálogo.
   const lastInteraction = useRef(Date.now());
@@ -113,14 +122,23 @@ function AppContent() {
         <Suspense fallback={screenLoading}>
           <AdminSaasScreen />
         </Suspense>
-        {currentUser && <PasskeyEnrollmentModal userId={currentUser.id} firstLogin={Boolean(currentUser.primeiro_login)} />}
+        {currentUser && (
+          <PasskeyEnrollmentModal
+            userId={currentUser.id}
+            matricula={currentUser.matricula}
+            userName={currentUser.nome}
+            firstLogin={Boolean(currentUser.primeiro_login)}
+            justCompletedFirstLogin={justCompletedFirstLogin}
+            onPromptHandled={() => setJustCompletedFirstLogin(false)}
+          />
+        )}
         {showFirstLoginModal && (
           <FirstLoginPasswordModal
             isOpen={true}
             matricula={currentUser?.matricula || ''}
             userName={currentUser?.nome || 'Administrador SaaS'}
             isSaasAdmin={true}
-            onPasswordChanged={updateUserPassword}
+            onPasswordChanged={handleFirstLoginPasswordChanged}
             onClose={() => setIsFirstLoginDismissed(true)}
           />
         )}
@@ -178,7 +196,16 @@ function AppContent() {
       {/* Modal Global de Chat Operacional da Loja e Canal de Líderes */}
       <StoreChatModal />
 
-      {currentUser && <PasskeyEnrollmentModal userId={currentUser.id} firstLogin={Boolean(currentUser.primeiro_login)} />}
+      {currentUser && (
+        <PasskeyEnrollmentModal
+          userId={currentUser.id}
+          matricula={currentUser.matricula}
+          userName={currentUser.nome}
+          firstLogin={Boolean(currentUser.primeiro_login)}
+          justCompletedFirstLogin={justCompletedFirstLogin}
+          onPromptHandled={() => setJustCompletedFirstLogin(false)}
+        />
+      )}
       {/* Modal de Alteração de Senha no Primeiro Login */}
       {showFirstLoginModal && (
         <FirstLoginPasswordModal
@@ -186,7 +213,7 @@ function AppContent() {
           matricula={currentUser?.matricula || ''}
           userName={currentUser?.nome || 'Usuário'}
           isSaasAdmin={false}
-          onPasswordChanged={updateUserPassword}
+          onPasswordChanged={handleFirstLoginPasswordChanged}
         />
       )}
     </div>

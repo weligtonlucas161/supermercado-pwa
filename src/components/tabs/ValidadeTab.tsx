@@ -17,6 +17,7 @@ import { ProductDetailModal } from '../modals/ProductDetailModal';
 import { ProductCard } from '../common/ProductCard';
 import { getDaysUntilExpiry, getSemaphoreStyle } from '../../utils/validityUtils';
 import { autoClassifyProduct } from '../../utils/productCategorizer';
+import { matchesProductSearch } from '../../utils/productSearch';
 
 interface ValidityEntry {
   product: Product;
@@ -291,22 +292,14 @@ export const ValidadeTab: React.FC = () => {
   );
 
   const visibleEntries = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase();
+    const term = searchTerm.trim();
     return activeEntries.filter(entry => {
       if (filter !== 'all' && entry.status !== filter) return false;
       if (!term) return true;
-      const p = entry.product;
-      return [
-        p.name,
-        p.ean,
-        p.secondaryEan ?? '',
-        p.reducedCode ?? '',
-        p.supplierCode ?? '',
-        p.category ?? '',
-        p.brand ?? '',
-        p.department ?? '',
-        entry.batchLabel ?? '',
-      ].some(val => val.toLowerCase().includes(term));
+      return matchesProductSearch(
+        { ...entry.product, extra: entry.batchLabel },
+        term
+      );
     });
   }, [activeEntries, filter, searchTerm]);
 

@@ -825,3 +825,355 @@ export function autoClassifyProduct(
   };
 }
 
+// ============================================================================
+// PADRONIZAÇÃO / EMBELEZAMENTO DE NOMES NA IMPORTAÇÃO
+// ============================================================================
+
+const PRETTY_EXPANSIONS: Record<string, string> = {
+  REFRIG: 'Refrigerante',
+  REFR: 'Refrigerante',
+  DET: 'Detergente',
+  LIQ: 'Líquido',
+  BISC: 'Biscoito',
+  BOL: 'Bolacha',
+  RECH: 'Recheado',
+  CHOC: 'Chocolate',
+  CHOCO: 'Chocolate',
+  TRAD: 'Tradicional',
+  ORIG: 'Original',
+  INTEG: 'Integral',
+  DESN: 'Desnatado',
+  DESNAT: 'Desnatado',
+  SEMIDESN: 'Semidesnatado',
+  QJ: 'Queijo',
+  QUEIJ: 'Queijo',
+  MANT: 'Manteiga',
+  MARG: 'Margarina',
+  REQ: 'Requeijão',
+  IOG: 'Iogurte',
+  CERV: 'Cerveja',
+  VINH: 'Vinho',
+  MAC: 'Macarrão',
+  MACAR: 'Macarrão',
+  ACUC: 'Açúcar',
+  CAF: 'Café',
+  SAB: 'Sabão',
+  SABON: 'Sabonete',
+  DESINF: 'Desinfetante',
+  AMAC: 'Amaciante',
+  DESOD: 'Desodorante',
+  SH: 'Shampoo',
+  SHAMP: 'Shampoo',
+  CONDIC: 'Condicionador',
+  PROT: 'Protetor',
+  PRES: 'Presunto',
+  MORT: 'Mortadela',
+  LING: 'Linguiça',
+  FRG: 'Frango',
+  BOV: 'Bovino',
+  SUI: 'Suíno',
+  MUSS: 'Mussarela',
+  CALAB: 'Calabresa',
+  SALS: 'Salsicha',
+  FAR: 'Farinha',
+  MOL: 'Molho',
+  EXT: 'Extrato',
+  ERV: 'Ervilha',
+  AZEIT: 'Azeitona',
+  GUARD: 'Guardanapo',
+  DESC: 'Descartável',
+  AG: 'Água',
+  MIN: 'Mineral',
+  PERF: 'Perfeita',
+  LAV: 'Lavagem',
+  PARB: 'Parboilizado',
+  AROM: 'Aromatizado',
+  SANIT: 'Sanitária',
+  CREM: 'Creme',
+  DENT: 'Dental',
+  PAST: 'Pastilha',
+  POLP: 'Polpa',
+  SUCR: 'Sucrilhos',
+  ACHOC: 'Achocolatado',
+  MAION: 'Maionese',
+  TEMPER: 'Tempero',
+  HAMB: 'Hambúrguer',
+  SORV: 'Sorvete',
+  BAT: 'Batata',
+  CEB: 'Cebola',
+  TOM: 'Tomate',
+  ALF: 'Alface',
+  BAN: 'Banana',
+  LAR: 'Laranja',
+  LIM: 'Limão',
+  SALAM: 'Salame',
+  ARR: 'Arroz',
+  FJ: 'Feijão',
+  OLE: 'Óleo',
+  LN: 'Long Neck',
+};
+
+const PORTUGUESE_ACCENTS: Record<string, string> = {
+  AGUA: 'Água',
+  ACUCAR: 'Açúcar',
+  CAFE: 'Café',
+  MACARRAO: 'Macarrão',
+  FEIJAO: 'Feijão',
+  SABAO: 'Sabão',
+  LIMAO: 'Limão',
+  MACA: 'Maçã',
+  MARACUJA: 'Maracujá',
+  PAO: 'Pão',
+  PAES: 'Pães',
+  GUARANA: 'Guaraná',
+  GAS: 'Gás',
+  LIQUIDO: 'Líquido',
+  LIQUIDA: 'Líquida',
+  REQUEIJAO: 'Requeijão',
+  LINGUICA: 'Linguiça',
+  CORACAO: 'Coração',
+  CORACOES: 'Corações',
+  ACAI: 'Açaí',
+  CACHACA: 'Cachaça',
+  PESSEGO: 'Pêssego',
+  MELAO: 'Melão',
+  MAMAO: 'Mamão',
+  BROCOLIS: 'Brócolis',
+  ABOBORA: 'Abóbora',
+  RUCULA: 'Rúcula',
+  ALCOOL: 'Álcool',
+  SANITARIA: 'Sanitária',
+  CLASSICO: 'Clássico',
+  CLASSICA: 'Clássica',
+  MEDIA: 'Média',
+  MEDIO: 'Médio',
+  OLEO: 'Óleo',
+  PO: 'Pó',
+  CHA: 'Chá',
+  CHAS: 'Chás',
+  UNIAO: 'União',
+  NESTLE: 'Nestlé',
+  YPE: 'Ypê',
+  ITAMBE: 'Itambé',
+  ELEGE: 'Elegê',
+  PILAO: 'Pilão',
+  PIRAQUE: 'Piraquê',
+  SAZON: 'Sazón',
+  PRESIDENT: 'Président',
+  PELE: 'Pelé',
+  DELICIA: 'Delícia',
+  PERDIGAO: 'Perdigão',
+  AVIACAO: 'Aviação',
+  SAO: 'São',
+  JOAO: 'João',
+  DOCE: 'Doce',
+  RACAO: 'Ração',
+  HIGIENICA: 'Higiênica',
+  DESCARTAVEL: 'Descartável',
+  ENERGETICO: 'Energético',
+  ISOTONICO: 'Isotônico',
+  LACTEA: 'Láctea',
+  PROTEICO: 'Proteico',
+  ORGANICO: 'Orgânico',
+  ORGANICA: 'Orgânica',
+  ZERO: 'Zero',
+};
+
+const LOWERCASE_CONNECTORS = new Set([
+  'DE', 'DA', 'DO', 'DAS', 'DOS', 'E', 'COM', 'SEM', 'PARA', 'EM', 'NO', 'NA', 'NOS', 'NAS', 'AO', 'AOS', 'A', 'O',
+]);
+
+const UPPERCASE_ACRONYMS = new Set([
+  'PET', 'UHT', 'TV', 'LED', 'HD', 'USB', 'DVD', 'SBP', 'BOPP', 'PVC', 'AA', 'AAA', 'PH', 'UV', 'BBQ', 'IPA', 'PILSEN',
+]);
+
+const BRAND_CASING_MAP: Record<string, string> = {
+  'COCA COLA': 'Coca-Cola',
+  'COCA-COLA': 'Coca-Cola',
+  'DEL VALLE': 'Del Valle',
+  'RED BULL': 'Red Bull',
+  'STELLA ARTOIS': 'Stella Artois',
+  'PIF PAF': 'Pif Paf',
+  'TIO JOAO': 'Tio João',
+  'BROTO LEGAL': 'Broto Legal',
+  'PRATO FINO': 'Prato Fino',
+  'DONA BENTA': 'Dona Benta',
+  'GOMES DA COSTA': 'Gomes da Costa',
+  '3 CORACOES': '3 Corações',
+  'ELMA CHIPS': 'Elma Chips',
+  'PINHO SOL': 'Pinho Sol',
+  'MON BIJOU': 'Mon Bijou',
+  'SCOTCH BRITE': 'Scotch-Brite',
+  'ORAL B': 'Oral-B',
+  'HEAD SHOULDERS': 'Head & Shoulders',
+};
+
+/**
+ * Limpa e embeleza descrições vindas de ERP/PDV na importação de planilhas:
+ * - Remove códigos internos no início/fim, colchetes/parênteses com tags de caixa/lote e símbolos repetidos (*, #, _)
+ * - Remove siglas soltas de embalagem de faturamento nas pontas (UN, UN1, UND, CX, CX12, FD, PCT, DP, C/12)
+ * - Normaliza medidas (500 ML -> 500ml, 1.5 L -> 1,5L, 350 G -> 350g, 1 KG -> 1kg)
+ * - Expande abreviações comuns e aplica acentuação/capitalização limpa em português
+ */
+export function beautifyProductName(rawName: string): string {
+  const original = String(rawName || '').trim();
+  if (!original) return '';
+
+  let cleaned = original
+    // Normaliza espaços unicode e tabs
+    .replace(/[\u00A0\t\r\n]+/g, ' ')
+    // Remove prefixos numéricos de SKU/ERP tipo "000123 - ", "12345 / ", "COD. 991 - ", "REF: 102 "
+    .replace(/^(?:(?:COD|CODIGO|REF|SKU|ITEM)\.?\s*:?\s*)?\d{2,10}(?:[-/]\d+)?\s*[-–—:|/]+\s*/i, '')
+    // Remove blocos de embalagem/código entre colchetes ou parênteses: [CX 12], (UN), (COD 44), (PROMO)
+    .replace(/\[[^\]]*(?:CX|FD|FDO|PCT|UN|UND|COD|REF|PROMO|EMB|\d+\s*X)[^\]]*\]/gi, ' ')
+    .replace(/\(\s*(?:CX|FD|FDO|PCT|UN|UND|COD|REF|PROMO|EMB|IMPORTADO|\d+\s*(?:UN|CX|X))\s*[^)]*\)/gi, ' ')
+    // Remove sufixos de multiplicador/caixa no final: "C/12", "C/ 24", "CX 12", "FD C/12", "UN1", "UND", "PCT"
+    .replace(/(?:\s+[-–—/|]?\s*|\s+)(?:C\s*\/\s*\d+|CX\s*\/?\s*\d*|FD\s*\/?\s*\d*|FDO\s*\/?\s*\d*|DP\s*\/?\s*\d*|PCT\s*\/?\s*\d*|EMB\.?\s*\d*|UNID?\.?\d*|UND\.?\d*|PC\.?\d*)\s*$/gi, '')
+    // Remove estrelas, hashtags e excesso de pontuação decorativa
+    .replace(/[*#•~`^]+/g, ' ')
+    .replace(/_{2,}|-{2,}|\/{2,}/g, ' ')
+    .replace(/\s+-\s*$/g, '')
+    // Padroniza unidades coladas ou separadas (ex: "500 ML" -> "500ml", "1.5 L" -> "1,5L", "350 GR" -> "350g")
+    .replace(/(\d+(?:[.,]\d+)?)\s*(ML|L|LT|LTS|G|GR|GRS|KG|KGS|MG|MCG)\b/gi, (_, num: string, unit: string) => {
+      const normalizedNum = num.replace('.', ',');
+      const u = unit.toUpperCase();
+      if (u === 'L' || u === 'LT' || u === 'LTS') return `${normalizedNum}L`;
+      if (u === 'ML') return `${normalizedNum}ml`;
+      if (u === 'KG' || u === 'KGS') return `${normalizedNum}kg`;
+      if (u === 'G' || u === 'GR' || u === 'GRS') return `${normalizedNum}g`;
+      if (u === 'MG') return `${normalizedNum}mg`;
+      return `${normalizedNum}${u.toLowerCase()}`;
+    })
+    .replace(/(\d+)\s*(UN|UND|UNID)\b/gi, '$1un')
+    // Separa pontos finais de abreviações tipo "DET.LIQ." -> "DET LIQ"
+    .replace(/([A-Za-zÀ-ÿ])\.([A-Za-zÀ-ÿ])/g, '$1 $2')
+    .replace(/([A-Za-zÀ-ÿ])\.(?=\s|$)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return original;
+
+  // Tokenização preservando hífens internos como Coca-Cola
+  const rawTokens = cleaned.split(/\s+/).filter(Boolean);
+  const formattedTokens: string[] = [];
+
+  for (let i = 0; i < rawTokens.length; i++) {
+    const token = rawTokens[i];
+    const upperNoAccent = token
+      .toUpperCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    // Preserva medidas já formatadas (ex: 350ml, 1,5L, 500g, 1kg, 12un)
+    if (/^\d+(?:,\d+)?(?:ml|L|g|kg|mg|un|cm|mm|m|W|V)$/i.test(token)) {
+      if (token.toLowerCase().endsWith('l') && !token.toLowerCase().endsWith('ml')) {
+        formattedTokens.push(token.slice(0, -1) + 'L');
+      } else {
+        formattedTokens.push(token.toLowerCase());
+      }
+      continue;
+    }
+
+    // Regras contextuais para siglas ambíguas de ERP (REF, LT, COND, TP)
+    if (upperNoAccent === 'REF') {
+      const prevUpper = formattedTokens[formattedTokens.length - 1]?.toUpperCase() || '';
+      if (prevUpper.includes('AÇÚCAR') || prevUpper.includes('ACUCAR') || prevUpper.includes('ÓLEO') || prevUpper.includes('OLEO') || prevUpper.includes('SAL')) {
+        formattedTokens.push('Refinado');
+      } else {
+        formattedTokens.push('Refrigerante');
+      }
+      continue;
+    }
+
+    if (upperNoAccent === 'LT') {
+      const nextToken = rawTokens[i + 1] || '';
+      const prevToken = rawTokens[i - 1] || '';
+      if (i === 0) {
+        formattedTokens.push('Leite');
+      } else if (/^\d+(?:,\d+)?ml$/i.test(nextToken) || /COCA|FANTA|GUARANA|PEPSI|SPRITE|CERV|BRAHMA|SKOL|HEINEKEN/i.test(prevToken)) {
+        formattedTokens.push('Lata');
+      } else if (/^\d/.test(prevToken)) {
+        formattedTokens[formattedTokens.length - 1] = `${prevToken.replace('.', ',')}L`;
+      } else {
+        formattedTokens.push('Leite');
+      }
+      continue;
+    }
+
+    if (upperNoAccent === 'COND') {
+      const prevUpper = formattedTokens.join(' ').toUpperCase();
+      if (prevUpper.includes('LEITE')) {
+        formattedTokens.push('Condensado');
+      } else {
+        formattedTokens.push('Condicionador');
+      }
+      continue;
+    }
+
+    if (upperNoAccent === 'TP') {
+      const nextToken = rawTokens[i + 1] || '';
+      if (/^[1-5]$/.test(nextToken)) {
+        formattedTokens.push('Tipo');
+      }
+      // Caso contrário, TP geralmente é ruído de "Tetra Pak" no fim da linha; ignora se último
+      else if (i < rawTokens.length - 1) {
+        formattedTokens.push('TP');
+      }
+      continue;
+    }
+
+    // Expansão padrão de abreviação
+    if (PRETTY_EXPANSIONS[upperNoAccent]) {
+      formattedTokens.push(PRETTY_EXPANSIONS[upperNoAccent]);
+      continue;
+    }
+
+    // Restauração de acentuação em português e marcas conhecidas
+    if (PORTUGUESE_ACCENTS[upperNoAccent]) {
+      formattedTokens.push(PORTUGUESE_ACCENTS[upperNoAccent]);
+      continue;
+    }
+
+    // Siglas em maiúsculo
+    if (UPPERCASE_ACRONYMS.has(upperNoAccent)) {
+      formattedTokens.push(upperNoAccent);
+      continue;
+    }
+
+    // Conectores em minúsculo (exceto se for a primeira palavra)
+    if (i > 0 && LOWERCASE_CONNECTORS.has(upperNoAccent)) {
+      formattedTokens.push(upperNoAccent.toLowerCase());
+      continue;
+    }
+
+    // Palavras hifenizadas (ex: COCA-COLA, ANTI-CASPA)
+    if (token.includes('-')) {
+      const hyphenated = token
+        .split('-')
+        .filter(Boolean)
+        .map(part => {
+          const partUpper = part.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+          if (PORTUGUESE_ACCENTS[partUpper]) return PORTUGUESE_ACCENTS[partUpper];
+          return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+        })
+        .join('-');
+      formattedTokens.push(hyphenated);
+      continue;
+    }
+
+    // Title Case padrão preservando acentuação existente
+    formattedTokens.push(token.charAt(0).toUpperCase() + token.slice(1).toLowerCase());
+  }
+
+  let result = formattedTokens.join(' ').replace(/\s+/g, ' ').trim();
+
+  // Normaliza marcas compostas (ex: "Coca Cola" -> "Coca-Cola", "Tio Joao" -> "Tio João")
+  for (const [pattern, replacement] of Object.entries(BRAND_CASING_MAP)) {
+    const regex = new RegExp(`\\b${escapeRegExp(pattern).replace(/\\ /g, '[\\s-]+')}\\b`, 'gi');
+    result = result.replace(regex, replacement);
+  }
+
+  return result || original;
+}
+
+

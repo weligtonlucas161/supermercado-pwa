@@ -53,6 +53,7 @@ export interface Product {
 export interface SpreadsheetProductItem {
   id?: string;
   name: string;
+  rawName?: string;
   supplierCode?: string;
   reducedCode?: string;
   ean: string;
@@ -217,6 +218,8 @@ export interface AuditItem {
     physicalQuantity?: number;
     systemQuantity?: number;
     divergence?: number;
+    validitySummary?: string;
+    totalValidityQuantity?: number;
   }>;
   pendingList?: Array<{
     productId?: string; 

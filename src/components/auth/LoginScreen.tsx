@@ -11,7 +11,7 @@ import {
   Building2,
   Fingerprint
 } from 'lucide-react';
-import { supportsPasskeys } from '../../services/passkeyService';
+import { getLastPasskeyMatricula, supportsPasskeys } from '../../services/passkeyService';
 import { useApp } from '../../context/AppContext';
 import { PatchNotesModal } from '../modals/PatchNotesModal';
 import { TermsModal } from '../modals/TermsModal';
@@ -227,18 +227,33 @@ export const LoginScreen: React.FC = () => {
               )}
             </button>
           </form>
-          {supportsPasskeys() && (
-            <button type="button" disabled={isLoading} onClick={async () => {
-              setIsLoading(true);
-              setErrorMessage(null);
-              try {
-                const result = await loginWithPasskey();
-                if (!result.success) setErrorMessage(result.message || 'Não foi possível entrar com a chave de acesso.');
-              } finally { setIsLoading(false); }
-            }} className="w-full flex items-center justify-center gap-2 rounded-xl border border-emerald-500/40 px-4 py-3 font-semibold text-sm text-emerald-700 dark:text-emerald-300 disabled:opacity-50">
-              <Fingerprint className="w-5 h-5" /> Entrar com chave de acesso
-            </button>
-          )}
+          {supportsPasskeys() && (() => {
+            const savedHint = sanitizeIdentifier(matricula, 64) || getLastPasskeyMatricula();
+            return (
+              <div className="pt-1 space-y-1.5">
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={async () => {
+                    setIsLoading(true);
+                    setErrorMessage(null);
+                    try {
+                      const result = await loginWithPasskey(savedHint || undefined);
+                      if (!result.success) {
+                        setErrorMessage(result.message || 'Não foi possível entrar com a chave de acesso.');
+                      }
+                    } finally {
+                      setIsLoading(false);
+                    }
+                  }}
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/5 hover:bg-emerald-500/10 px-4 py-3 font-bold text-xs sm:text-sm text-emerald-700 dark:text-emerald-300 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Fingerprint className="w-5 h-5 shrink-0" />
+                  <span>Entrar com chave de acesso (Desbloqueio do Aparelho)</span>
+                </button>
+              </div>
+            );
+          })()}
         </div>
       </div>
 

@@ -22,7 +22,7 @@ import { EstoqueRupturasTab } from './EstoqueRupturasTab';
 import { ProductCard } from '../common/ProductCard';
 import { useDebounce } from '../../hooks/useDebounce';
 import { getEncryptedCache, setEncryptedCache, invalidateStockCache } from '../../utils/encryptedCache';
-import { fetchStockPaginatedFromSupabase, mapProductRow } from '../../services/supabaseService';
+import { fetchStockPaginatedFromSupabase, invalidateStoreSearchIndex, mapProductRow } from '../../services/supabaseService';
 import { getDbClient } from '../../services/db/client';
 import { autoClassifyProduct } from '../../utils/productCategorizer';
 import { loadProductMetaMap } from '../../utils/productMetaStore';
@@ -54,7 +54,7 @@ export const EstoqueTab: React.FC = () => {
   const [mainTab, setMainTab] = useState<MainTab>('estoque');
 
   const [searchTerm, setSearchTerm] = useState('');
-  const debouncedSearchTerm = useDebounce(searchTerm, 400);
+  const debouncedSearchTerm = useDebounce(searchTerm, 200);
 
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedBrand, setSelectedBrand] = useState('all');
@@ -117,7 +117,7 @@ export const EstoqueTab: React.FC = () => {
     : '';
   const cacheKey = `${activeLojaId}_${JSON.stringify([
     currentUser?.id, currentUser?.cargo, currentUser?.setor, effectiveSupplierCode,
-    nomeFornecedorPromotor, mainTab, selectedCategory, debouncedSearchTerm.trim().toLowerCase(), sortBy,
+    nomeFornecedorPromotor, mainTab, selectedCategory, selectedDepartment, debouncedSearchTerm.trim().toLowerCase(), sortBy,
   ])}`;
 
   // 1. Contagem leve de produtos em ruptura (vinda do resumo SQL sem baixar todo o catálogo)
@@ -176,6 +176,7 @@ export const EstoqueTab: React.FC = () => {
         pageSize: 50,
         searchTerm: debouncedSearchTerm,
         category: selectedCategory,
+        department: selectedDepartment,
         sortBy,
         onlyRuptures: mainTab === 'rupturas',
       });
@@ -204,7 +205,7 @@ export const EstoqueTab: React.FC = () => {
     } finally {
       if (!controller.signal.aborted) setIsLoadingInitial(false);
     }
-  }, [activeLojaId, cacheKey, debouncedSearchTerm, selectedCategory, sortBy, mainTab, effectiveSupplierCode, nomeFornecedorPromotor, currentUser?.id, currentUser?.setor]);
+  }, [activeLojaId, cacheKey, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy, mainTab, effectiveSupplierCode, nomeFornecedorPromotor, currentUser?.id, currentUser?.setor]);
 
   useEffect(() => {
     setStockItems([]);
@@ -287,6 +288,7 @@ export const EstoqueTab: React.FC = () => {
           pageSize: 50,
           searchTerm: debouncedSearchTerm,
           category: selectedCategory,
+          department: selectedDepartment,
           sortBy,
           onlyRuptures: mainTab === 'rupturas',
         });
@@ -323,7 +325,7 @@ export const EstoqueTab: React.FC = () => {
         if (!controller.signal.aborted) setIsLoadingMore(false);
       }
     }
-  }, [isLoadingInitial, hasMore, activeLojaId, page, debouncedSearchTerm, selectedCategory, sortBy, mainTab, cacheKey, effectiveSupplierCode, nomeFornecedorPromotor]);
+  }, [isLoadingInitial, hasMore, activeLojaId, page, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy, mainTab, cacheKey, effectiveSupplierCode, nomeFornecedorPromotor]);
 
   // Observer do elemento sentinela no fim da lista
   const observerTargetRef = useRef<HTMLDivElement | null>(null);
@@ -392,6 +394,7 @@ export const EstoqueTab: React.FC = () => {
 
   const handleManualSync = async () => {
     invalidateStockCache(activeLojaId);
+    invalidateStoreSearchIndex(activeLojaId);
     await Promise.all([refreshDashboardSummary(), loadInitialData(true)]);
   };
 
