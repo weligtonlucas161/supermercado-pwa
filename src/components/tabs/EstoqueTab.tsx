@@ -3,22 +3,14 @@ import {
   Search,
   Plus,
   Barcode,
-  Minus,
   Package,
   AlertTriangle,
   FileSpreadsheet,
-  Lock,
   ShieldCheck,
   Trash2,
-  X,
   AlertCircle,
   RefreshCw,
   PackageX,
-  Tag,
-  CheckCircle2,
-  Shield,
-  Database,
-  Sparkles
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Product, SETORES_DISPONIVEIS } from '../../types';
@@ -27,314 +19,13 @@ import { ImportSpreadsheetModal } from '../modals/ImportSpreadsheetModal';
 import { ProductDetailModal } from '../modals/ProductDetailModal';
 import { EstoqueAvariasTab } from './EstoqueAvariasTab';
 import { EstoqueRupturasTab } from './EstoqueRupturasTab';
+import { ProductCard } from '../common/ProductCard';
 import { useDebounce } from '../../hooks/useDebounce';
 import { getEncryptedCache, setEncryptedCache, invalidateStockCache } from '../../utils/encryptedCache';
 import { fetchStockPaginatedFromSupabase, mapProductRow } from '../../services/supabaseService';
 import { getDbClient } from '../../services/db/client';
-
-interface ProductCardProps {
-  product: Product;
-  darkMode: boolean;
-  onUpdateStock: (id: string, update: { delta?: number }) => void;
-  onToggleRebaixa: (id: string) => void;
-  onRequestDelete: (product: Product) => void;
-  onSelectProduct: (product: Product) => void;
-}
-
-const ProductCard: React.FC<ProductCardProps> = ({
-  product,
-  darkMode,
-  onUpdateStock,
-  onToggleRebaixa,
-  onRequestDelete,
-  onSelectProduct,
-}) => {
-  const [isRedDeleteMode, setIsRedDeleteMode] = useState(false);
-  const [dragOffset, setDragOffset] = useState(0);
-  const [isDragging, setIsDragging] = useState(false);
-
-  const startXRef = useRef(0);
-  const currentXRef = useRef(0);
-  const dragOffsetRef = useRef(0);
-  const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
-  const movedRef = useRef(false);
-
-  // Long press detection
-  const startLongPress = (clientX: number) => {
-    movedRef.current = false;
-    startXRef.current = clientX;
-    currentXRef.current = clientX;
-    dragOffsetRef.current = 0;
-
-    longPressTimerRef.current = setTimeout(() => {
-      if (!movedRef.current) {
-        setIsRedDeleteMode(true);
-      }
-    }, 450);
-  };
-
-  const cancelLongPress = () => {
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-  };
-
-  const applySwipeAction = (offset: number) => {
-    if (offset >= 65) {
-      onToggleRebaixa(product.id);
-    } else if (offset <= -65) {
-      onRequestDelete(product);
-    }
-  };
-
-  // Touch handlers
-  const handleTouchStart = (e: React.TouchEvent) => {
-    const touch = e.touches[0];
-    startLongPress(touch.clientX);
-  };
-
-  const handleTouchMove = (e: React.TouchEvent) => {
-    const touch = e.touches[0];
-    const diff = touch.clientX - startXRef.current;
-    currentXRef.current = touch.clientX;
-
-    if (Math.abs(diff) > 10) {
-      movedRef.current = true;
-      cancelLongPress();
-      setIsDragging(true);
-      const clamped = Math.max(-130, Math.min(130, diff));
-      dragOffsetRef.current = clamped;
-      setDragOffset(clamped);
-    }
-  };
-
-  const handleTouchEnd = () => {
-    cancelLongPress();
-    setIsDragging(false);
-    applySwipeAction(dragOffsetRef.current);
-    dragOffsetRef.current = 0;
-    setDragOffset(0);
-    startXRef.current = 0;
-  };
-
-  // Mouse drag handlers (para desktop/mouse)
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return;
-    startLongPress(e.clientX);
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (startXRef.current === 0) return;
-    const diff = e.clientX - startXRef.current;
-    if (Math.abs(diff) > 10) {
-      movedRef.current = true;
-      cancelLongPress();
-      setIsDragging(true);
-      const clamped = Math.max(-130, Math.min(130, diff));
-      dragOffsetRef.current = clamped;
-      setDragOffset(clamped);
-    }
-  };
-
-  const handleMouseUp = () => {
-    cancelLongPress();
-    if (startXRef.current !== 0 && isDragging) {
-      applySwipeAction(dragOffsetRef.current);
-    }
-    setIsDragging(false);
-    dragOffsetRef.current = 0;
-    setDragOffset(0);
-    startXRef.current = 0;
-  };
-
-  const handleCardClick = () => {
-    if (isRedDeleteMode) {
-      onRequestDelete(product);
-    }
-  };
-
-  const isLow = product.stock <= product.minStock;
-  const isRebaixaPending = product.rebaixaStatus === 'pending';
-  const isRebaixaConfirmed = product.rebaixaStatus === 'confirmed';
-
-  return (
-    <div className="relative overflow-hidden rounded-2xl select-none group">
-      {/* Fundo Revelado no Arrastar: Esquerda->Direita (Rebaixa) | Direita->Esquerda (Excluir) */}
-      <div
-        className={`absolute inset-0 rounded-2xl flex items-center justify-between px-6 font-black text-xs shadow-inner ${
-          dragOffset >= 0 ? 'bg-amber-400 text-amber-950' : 'bg-rose-600 text-white'
-        }`}
-      >
-        <div className="flex items-center gap-2">
-          <Tag className="w-5 h-5" />
-          <span>{isRebaixaPending ? 'Confirmar Rebaixa' : 'Marcar Rebaixa'}</span>
-        </div>
-        <div
-          onClick={() => onRequestDelete(product)}
-          className="flex items-center gap-2 cursor-pointer"
-        >
-          <span>Remover Produto</span>
-          <Trash2 className="w-5 h-5 animate-bounce" />
-        </div>
-      </div>
-
-      {/* Cartão do Produto (Frente) */}
-      {isRedDeleteMode ? (
-        // Estado Vermelho com Lixeira no Meio ao Pressionar
-        <div
-          onClick={handleCardClick}
-          className="relative p-5 rounded-2xl bg-rose-600 border-2 border-rose-500 text-white shadow-xl flex flex-col items-center justify-center text-center cursor-pointer transition-all animate-in zoom-in-95 duration-200"
-          title="Clique para remover este produto do estoque"
-        >
-          <div className="w-12 h-12 rounded-full bg-white dark:bg-slate-900/20 flex items-center justify-center mb-2 shadow-inner group-hover:scale-110 transition-transform">
-            <Trash2 className="w-6 h-6 text-white" />
-          </div>
-          <h4 className="font-black text-sm tracking-tight">{product.name}</h4>
-          <p className="text-xs text-rose-100 font-semibold mt-0.5">
-            Clique para confirmar a exclusão deste produto
-          </p>
-          <div className="mt-3 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setIsRedDeleteMode(false);
-              }}
-              className="px-3 py-1 rounded-xl bg-white dark:bg-slate-900/20 hover:bg-white dark:bg-slate-900/30 text-white text-[11px] font-bold transition flex items-center gap-1"
-            >
-              <X className="w-3.5 h-3.5" /> Cancelar
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onRequestDelete(product);
-              }}
-              className="px-3.5 py-1 rounded-xl bg-white dark:bg-slate-900 text-rose-700 hover:bg-rose-50 text-[11px] font-black transition shadow-sm flex items-center gap-1"
-            >
-              <Trash2 className="w-3.5 h-3.5" /> Excluir Agora
-            </button>
-          </div>
-        </div>
-      ) : (
-        // Estado Normal com Suporte a Arrasto / Pressionar
-        <div
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={handleTouchEnd}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-          style={{
-            transform: `translateX(${dragOffset}px)`,
-            transition: isDragging ? 'none' : 'transform 0.25s ease-out',
-          }}
-          onClick={() => {
-            if (!movedRef.current && Math.abs(dragOffset) < 5) {
-              onSelectProduct(product);
-            }
-          }}
-          className={`relative p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors cursor-pointer ${
-            isRebaixaPending
-              ? 'animate-rebaixa-blink border-amber-400'
-              : isRebaixaConfirmed
-              ? 'bg-amber-50/70 border-amber-300'
-              : darkMode
-              ? 'bg-slate-800/90 border-slate-700'
-              : 'bg-white dark:bg-slate-900 border-slate-200'
-          } shadow-xs hover:border-emerald-500/50 hover:shadow-md transition-all active:scale-[0.99]`}
-        >
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h4 className="text-xs font-bold text-slate-900 dark:text-white">{product.name}</h4>
-              {isRebaixaPending && (
-                <span className="bg-amber-400 text-amber-950 text-[10px] px-2 py-0.5 rounded-md font-black uppercase tracking-wide border border-amber-500 flex items-center gap-1 animate-pulse">
-                  <Tag className="w-3 h-3" /> rebaixa
-                </span>
-              )}
-              {isRebaixaConfirmed && (
-                <span className="bg-amber-500/15 text-amber-800 text-[10px] px-2 py-0.5 rounded-md font-black uppercase tracking-wide border border-amber-500/30 flex items-center gap-1">
-                  <CheckCircle2 className="w-3 h-3 text-amber-600" /> rebaixa confirmada
-                </span>
-              )}
-              {product.isLockedForEdit && (
-                <span className="bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] px-2 py-0.5 rounded-md font-bold border border-amber-500/30 flex items-center gap-1">
-                  <Lock className="w-3 h-3 text-amber-500" /> Em edição ({product.lockedBy || 'outro operador'})
-                </span>
-              )}
-              {isLow && (
-                <span className="bg-amber-500/15 text-amber-700 dark:text-amber-400 text-[10px] px-2 py-0.5 rounded-md font-bold border border-amber-500/20 flex items-center gap-1">
-                  <AlertTriangle className="w-3 h-3 text-amber-500" /> Ruptura Iminente
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 font-mono">
-              <span>EAN: {product.ean}</span>
-              {product.secondaryEan && (
-                <span className="text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded">
-                  2º EAN: {product.secondaryEan}
-                </span>
-              )}
-              {product.reducedCode && <span>• Reduzido: {product.reducedCode}</span>}
-              {product.supplierCode && <span>• Forn: {product.supplierCode}</span>}
-              <span>• <span className="font-sans text-slate-500 dark:text-slate-400 font-medium">{product.location}</span></span>
-            </div>
-            <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
-              R$ {product.price.toFixed(2)}
-            </p>
-          </div>
-
-          <div className="flex items-center justify-between sm:justify-end gap-3 border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-700/60">
-            <div className="text-left sm:text-right">
-              <div className={`text-base font-black ${isLow ? 'text-amber-500' : 'text-slate-800 dark:text-slate-100'}`}>
-                {product.stock} <span className="text-[10px] font-normal text-slate-400">un</span>
-              </div>
-              <div className="text-[10px] text-slate-400">Mínimo: {product.minStock} un</div>
-            </div>
-
-            {/* Botões Rápidos de Reposição (+ / -) */}
-            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-750 p-1 rounded-xl">
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onUpdateStock(product.id, { delta: -1 });
-                }}
-                className="w-7 h-7 rounded-lg bg-white dark:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-slate-600 transition shadow-xs"
-                title="Dar baixa em 1 unidade"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onUpdateStock(product.id, { delta: 1 });
-                }}
-                className="w-7 h-7 rounded-lg bg-white dark:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-slate-600 transition shadow-xs"
-                title="Repor 1 unidade"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* Botão de Excluir Direto */}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onRequestDelete(product);
-              }}
-              className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition"
-              title="Pressione ou arraste para excluir, ou clique aqui"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
+import { autoClassifyProduct } from '../../utils/productCategorizer';
+import { loadProductMetaMap } from '../../utils/productMetaStore';
 
 export const EstoqueTab: React.FC = () => {
   const {
@@ -366,6 +57,8 @@ export const EstoqueTab: React.FC = () => {
   const debouncedSearchTerm = useDebounce(searchTerm, 400);
 
   const [selectedCategory, setSelectedCategory] = useState('all');
+  const [selectedBrand, setSelectedBrand] = useState('all');
+  const [selectedDepartment, setSelectedDepartment] = useState('all');
   const [sortBy, setSortBy] = useState<SortOption>('default');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSpreadsheetModalOpen, setIsSpreadsheetModalOpen] = useState(false);
@@ -702,6 +395,64 @@ export const EstoqueTab: React.FC = () => {
     await Promise.all([refreshDashboardSummary(), loadInitialData(true)]);
   };
 
+  // Classificação automática de marca e categoria comercial + hidratação de preços salvos
+  const enrichedStockItems = useMemo(() => {
+    const metaMap = activeLojaId ? loadProductMetaMap(activeLojaId) : {};
+    return stockItems.map(item => {
+      const meta = metaMap[item.id];
+      const classified = autoClassifyProduct(
+        item.name,
+        meta?.department || item.department,
+        meta?.brand || item.brand
+      );
+      return {
+        ...item,
+        price: typeof meta?.price === 'number' && meta.price >= 0 ? meta.price : item.price,
+        suggestedDiscountPrice:
+          typeof meta?.suggestedDiscountPrice === 'number'
+            ? meta.suggestedDiscountPrice
+            : item.suggestedDiscountPrice,
+        discountPercentage:
+          typeof meta?.discountPercentage === 'number'
+            ? meta.discountPercentage
+            : item.discountPercentage,
+        rebaixaStatus: meta?.rebaixaStatus || item.rebaixaStatus,
+        brand: meta?.brand || item.brand || classified.brand,
+        department: meta?.department || item.department || classified.department,
+      };
+    });
+  }, [stockItems, activeLojaId]);
+
+  const detectedBrands = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of enrichedStockItems) {
+      const b = p.brand || 'Outras Marcas';
+      counts.set(b, (counts.get(b) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([brand, count]) => ({ brand, count }));
+  }, [enrichedStockItems]);
+
+  const detectedDepartments = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of enrichedStockItems) {
+      const d = p.department || 'Outros';
+      counts.set(d, (counts.get(d) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([department, count]) => ({ department, count }));
+  }, [enrichedStockItems]);
+
+  const filteredStockItems = useMemo(() => {
+    return enrichedStockItems.filter(p => {
+      if (selectedBrand !== 'all' && (p.brand || 'Outras Marcas') !== selectedBrand) return false;
+      if (selectedDepartment !== 'all' && (p.department || 'Outros') !== selectedDepartment) return false;
+      return true;
+    });
+  }, [enrichedStockItems, selectedBrand, selectedDepartment]);
+
   return (
     <div className="space-y-4 animate-in fade-in duration-300">
       {/* Header */}
@@ -904,23 +655,55 @@ export const EstoqueTab: React.FC = () => {
         </div>
       </div>
 
-          {/* Categorias (Filtro Horizontal) */}
-          <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-            {categories.map(cat => (
-              <button
-                key={cat}
-                onClick={() => setSelectedCategory(cat)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-                  selectedCategory === cat
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : darkMode
-                    ? 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-750'
-                    : 'bg-white dark:bg-slate-900 text-slate-600 border border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                {cat === 'all' ? 'Todas Categorias' : cat}
-              </button>
-            ))}
+          {/* Setores e Filtros Automáticos por Marca & Categoria */}
+          <div className="space-y-2">
+            <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+              {categories.map(cat => (
+                <button
+                  key={cat}
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
+                    selectedCategory === cat
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : darkMode
+                      ? 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-750'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 border border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {cat === 'all' ? 'Todos Setores' : cat}
+                </button>
+              ))}
+            </div>
+
+            {(detectedBrands.length > 0 || detectedDepartments.length > 0) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={selectedBrand}
+                  onChange={e => setSelectedBrand(e.target.value)}
+                  className="px-3.5 py-2 rounded-2xl text-xs font-semibold border border-slate-200 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                >
+                  <option value="all">Todas as Marcas (Auto · {detectedBrands.length})</option>
+                  {detectedBrands.map(({ brand, count }) => (
+                    <option key={brand} value={brand}>
+                      Marca: {brand} ({count})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={selectedDepartment}
+                  onChange={e => setSelectedDepartment(e.target.value)}
+                  className="px-3.5 py-2 rounded-2xl text-xs font-semibold border border-slate-200 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                >
+                  <option value="all">Todas as Categorias (Auto · {detectedDepartments.length})</option>
+                  {detectedDepartments.map(({ department, count }) => (
+                    <option key={department} value={department}>
+                      Categoria: {department} ({count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Cards de Produtos com Suporte a Rolagem Contínua (50 itens por bloco), Press/Long-Press e Swipe */}
@@ -944,19 +727,20 @@ export const EstoqueTab: React.FC = () => {
                   Consulta paginada no Supabase via .range(0, 49) com projeção estrita
                 </p>
               </div>
-            ) : stockItems.length === 0 && stockError ? null : stockItems.length === 0 ? (
+            ) : filteredStockItems.length === 0 && stockError ? null : filteredStockItems.length === 0 ? (
               <div className="text-center py-12 rounded-3xl border border-dashed border-slate-200 dark:border-slate-800">
                 <Package className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                 <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Nenhum produto encontrado</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">Tente alterar os filtros de busca ou cadastre novos itens.</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">Tente alterar os filtros de marca, categoria ou busca.</p>
               </div>
             ) : (
               <>
-                {stockItems.map(product => (
+                {filteredStockItems.map(product => (
                   <ProductCard
                     key={product.id}
                     product={product}
                     darkMode={darkMode}
+                    mode="stock"
                     onUpdateStock={handleUpdateStock}
                     onToggleRebaixa={handleToggleRebaixa}
                     onRequestDelete={(p) => setProductToDelete(p)}

@@ -19,7 +19,8 @@ import {
 import { Product, SETORES_DISPONIVEIS, SetorLoja } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { triggerScanBeep } from '../../utils/haptics';
-import { sanitizeText, sanitizeBarcode, sanitizeIdentifier, validatePositiveInt } from '../../utils/security';
+import { sanitizeText, sanitizeBarcode, sanitizeIdentifier, validatePositiveInt, validateNonNegativeNumber } from '../../utils/security';
+import { autoClassifyProduct } from '../../utils/productCategorizer';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -55,6 +56,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [editMinStock, setEditMinStock] = useState<number>(10);
   const [editCategory, setEditCategory] = useState<string>('MERCEARIA');
   const [editLocation, setEditLocation] = useState<string>('');
+  const [editPrice, setEditPrice] = useState<string>('0.00');
   const [isSaving, setIsSaving] = useState(false);
 
   // Sincroniza formulário ao abrir produto
@@ -69,6 +71,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
       setEditMinStock(product.minStock ?? 10);
       setEditCategory(product.category || 'MERCEARIA');
       setEditLocation(product.location || '');
+      setEditPrice((product.price ?? 0).toFixed(2));
       setIsEditing(false);
       setLockErrorMessage(null);
       setSaveSuccessMessage(null);
@@ -145,6 +148,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     const cleanSecEan = sanitizeBarcode(editSecondaryEan, 32);
     const cleanReduced = sanitizeIdentifier(editReducedCode, 32);
     const cleanSupplier = sanitizeIdentifier(editSupplierCode, 32);
+    const classified = autoClassifyProduct(cleanName);
     const updates: Partial<Product> = {
       name: cleanName,
       ean: cleanEan,
@@ -153,7 +157,10 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
       supplierCode: cleanSupplier || undefined,
       stock: validatePositiveInt(editStock, 0),
       minStock: validatePositiveInt(editMinStock, 10),
+      price: validateNonNegativeNumber(editPrice, 0),
       category: cleanCategory,
+      brand: classified.brand,
+      department: classified.department,
       location: sanitizeText(editLocation, 120) || `Gôndola - ${cleanCategory}`,
     };
 
@@ -342,6 +349,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </div>
 
                   <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Marca (Auto):</span>
+                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                      {product.brand || autoClassifyProduct(product.name).brand}
+                    </span>
+                  </div>
+
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Categoria (Auto):</span>
+                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                      {product.department || autoClassifyProduct(product.name).department}
+                    </span>
+                  </div>
+
+                  <div>
                     <span className="text-[10px] font-bold text-slate-400 uppercase block">Localização na Loja:</span>
                     <span className="font-medium text-slate-700 dark:text-slate-300">
                       {product.location || `Gôndola - ${product.category}`}
@@ -350,7 +371,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
                   <div>
                     <span className="text-[10px] font-bold text-slate-400 uppercase block">Preço de Venda:</span>
-                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                    <span className="font-bold text-slate-800 dark:text-slate-100 tabular-nums">
                       {product.price > 0 ? `R$ ${product.price.toFixed(2)}` : 'R$ 0,00'}
                     </span>
                   </div>
@@ -489,8 +510,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </div>
               </div>
 
-              {/* QUANTIDADE E ESTOQUE MÍNIMO */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* QUANTIDADE, ESTOQUE MÍNIMO E PREÇO */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] block mb-1">
                     Quantidade em Estoque *
@@ -516,6 +537,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     value={editMinStock}
                     onChange={e => setEditMinStock(parseInt(e.target.value, 10) || 0)}
                     className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-amber-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] block mb-1">
+                    Preço de Venda (R$)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={editPrice}
+                    onChange={e => setEditPrice(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold text-emerald-700 tabular-nums"
                   />
                 </div>
 

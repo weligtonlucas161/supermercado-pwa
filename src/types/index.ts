@@ -25,9 +25,12 @@ export interface Product {
   secondaryEan?: string; // 2º Código de Barras (ex: código do sistema vs código da embalagem)
   category: string;
   department?: string; // Categoria/departamento comercial (ex: Bebidas Não Alcoólicas, Limpeza)
+  brand?: string; // Marca identificada automaticamente (ex: Coca-Cola, Nestlé, Ypê)
   stock: number;
   minStock: number;
   price: number;
+  suggestedDiscountPrice?: number; // Preço sugerido de rebaixa baseado em vencimento x quantidade
+  discountPercentage?: number; // Percentual da rebaixa sugerida/aplicada
   costPrice?: number;
   expirationDate?: string;
   batch?: string;
@@ -57,6 +60,7 @@ export interface SpreadsheetProductItem {
   sector?: SetorLoja;
   setor?: SetorLoja;
   department?: string; // Categoria/departamento comercial detectada automaticamente
+  brand?: string; // Marca detectada automaticamente
   sourceCategory?: string; // Categoria original da planilha (antes da normalização)
   isValid?: boolean;
   errors?: string[];
@@ -168,6 +172,10 @@ export interface ValidityItem {
   quantity: number;
   status: UrgencyStatus;
   discountApplied?: boolean;
+  sellingPrice?: number;
+  suggestedDiscountPrice?: number;
+  discountPercentage?: number;
+  autoAvariaProcessed?: boolean;
 }
 
 export interface AuditItem {
@@ -300,4 +308,6 @@ export interface NotificationItem {
   type: 'urgent' | 'warning' | 'info';
   timestamp: string;
   read: boolean;
+  targetRoles?: string[];
+  lojaId?: string;
 }

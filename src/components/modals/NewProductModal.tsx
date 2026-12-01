@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { X, Package, Plus, Barcode } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { X, Package, Plus, Barcode, Sparkles } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { sanitizeText, sanitizeBarcode, sanitizeIdentifier, validatePositiveInt, validateNonNegativeNumber } from '../../utils/security';
+import { autoClassifyProduct } from '../../utils/productCategorizer';
 
 interface NewProductModalProps {
   isOpen: boolean;
@@ -15,11 +16,15 @@ export const NewProductModal: React.FC<NewProductModalProps> = ({ isOpen, onClos
   const [ean, setEan] = useState('');
   const [supplierCode, setSupplierCode] = useState('');
   const [reducedCode, setReducedCode] = useState('');
-  const [category, setCategory] = useState('Mercearia');
+  const [category, setCategory] = useState('MERCEARIA');
   const [stock, setStock] = useState('50');
   const [minStock, setMinStock] = useState('20');
   const [price, setPrice] = useState('9.99');
   const [location, setLocation] = useState('Corredor 1 - Prateleira A');
+
+  const autoDetected = useMemo(() => {
+    return autoClassifyProduct(name);
+  }, [name]);
 
   if (!isOpen) return null;
 
@@ -29,12 +34,16 @@ export const NewProductModal: React.FC<NewProductModalProps> = ({ isOpen, onClos
     const cleanEan = sanitizeBarcode(ean, 32);
     if (!cleanName || !cleanEan) return;
 
+    const classified = autoClassifyProduct(cleanName);
+
     addProduct({
       name: cleanName,
       ean: cleanEan,
       supplierCode: sanitizeIdentifier(supplierCode, 32),
       reducedCode: sanitizeIdentifier(reducedCode, 32),
       category: sanitizeText(category, 64),
+      department: classified.department,
+      brand: classified.brand,
       stock: validatePositiveInt(stock, 0),
       minStock: validatePositiveInt(minStock, 10),
       price: validateNonNegativeNumber(price, 0),
@@ -76,12 +85,20 @@ export const NewProductModal: React.FC<NewProductModalProps> = ({ isOpen, onClos
             </label>
             <input
               type="text"
-              placeholder="Ex: Azeite Extra Virgem 500ml"
+              placeholder="Ex: Refrigerante Coca-Cola Lata 350ml"
               required
               value={name}
               onChange={e => setName(e.target.value)}
               className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500"
             />
+            {name.trim().length >= 3 && (
+              <p className="text-[11px] text-emerald-700 mt-1 flex items-center gap-1 font-medium">
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span>
+                  Identificado: <strong>{autoDetected.brand}</strong> · <strong>{autoDetected.department}</strong>
+                </span>
+              </p>
+            )}
           </div>
 
           {/* EAN com botão de scan */}

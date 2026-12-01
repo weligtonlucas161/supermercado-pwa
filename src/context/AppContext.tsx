@@ -38,6 +38,18 @@ import {
   evaluateMessageNotificationTarget,
   showPWAPushNotification,
 } from '../utils/chatUtils';
+import { autoClassifyProduct } from '../utils/productCategorizer';
+import {
+  buildExpiredLockKey,
+  loadProcessedExpiredLocks,
+  loadProductMetaMap,
+  loadStoreRoleNotifications,
+  markExpiredLotProcessed,
+  markStoreRoleNotificationRead,
+  saveProductMetaEntry,
+  saveStoreRoleNotification,
+} from '../utils/productMetaStore';
+import { saveValidityCount } from '../services/validityAudit';
 import { 
   loginUser, 
   logoutUser, 
@@ -148,7 +160,20 @@ interface AppContextType {
   unlockProductForEdit: (productId: string) => void;
   updateProductDetails: (productId: string, updates: Partial<Product>) => Promise<{ success: boolean; error?: string }>;
   addValidity: (validity: Omit<ValidityItem, 'id'>) => ValidityItem;
+  updateValidityItem: (validityId: string, updates: Partial<ValidityItem>) => void;
+  saveConferredValidity: (productId: string, expiresOn: string, quantity: number, add?: boolean) => Promise<boolean>;
   applyDiscount: (validityId: string, percentage: number) => void;
+  processExpiredProductsToAvaria: (
+    expiredLots: Array<{
+      product: Product;
+      expiresOn: string;
+      quantity: number;
+      manualValidityId?: string;
+    }>
+  ) => Promise<number>;
+  notifyExpiringProducts: (
+    expiringLots: Array<{ productName: string; daysRemaining: number; quantity: number }>
+  ) => void;
   addAudit: (audit: Omit<AuditItem, 'id' | 'date'>) => AuditItem;
   updateAudit: (auditId: string, updated: Partial<AuditItem>) => void;
   refreshAuditsFromDatabase: () => Promise<void>;
@@ -719,21 +744,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     sectorCounts: {},
   });
 
+  const enrichProductWithMeta = useCallback((item: Product, targetLojaId?: string): Product => {
+    const resolvedLoja = targetLojaId || item.loja_id || currentUser?.loja_id || operator.loja_id || '';
+    const metaMap = resolvedLoja ? loadProductMetaMap(resolvedLoja) : {};
+    const meta = metaMap[item.id];
+    const classified = autoClassifyProduct(
+      item.name,
+      meta?.department || item.department,
+      meta?.brand || item.brand
+    );
+
+    return {
+      ...item,
+      price: typeof meta?.price === 'number' && meta.price >= 0 ? meta.price : item.price,
+      suggestedDiscountPrice:
+        typeof meta?.suggestedDiscountPrice === 'number'
+          ? meta.suggestedDiscountPrice
+          : item.suggestedDiscountPrice,
+      discountPercentage:
+        typeof meta?.discountPercentage === 'number'
+          ? meta.discountPercentage
+          : item.discountPercentage,
+      rebaixaStatus: meta?.rebaixaStatus || item.rebaixaStatus,
+      brand: meta?.brand || item.brand || classified.brand,
+      department: meta?.department || item.department || classified.department,
+    };
+  }, [currentUser?.loja_id, operator.loja_id]);
+
   const mergeProductsInMemory = useCallback((items: Product[]) => {
     if (!items || items.length === 0) return;
     setProducts(prev => {
       const map = new Map(prev.map(p => [p.id, p]));
       let changed = false;
-      for (const item of items) {
+      for (const rawItem of items) {
+        const item = enrichProductWithMeta(rawItem);
         const existing = map.get(item.id);
-        if (!existing || existing.stock !== item.stock || existing.name !== item.name || existing.isLockedForEdit !== item.isLockedForEdit || existing.rebaixaStatus !== item.rebaixaStatus || existing.category !== item.category) {
+        if (
+          !existing ||
+          existing.stock !== item.stock ||
+          existing.name !== item.name ||
+          existing.isLockedForEdit !== item.isLockedForEdit ||
+          existing.rebaixaStatus !== item.rebaixaStatus ||
+          existing.category !== item.category ||
+          existing.price !== item.price ||
+          existing.suggestedDiscountPrice !== item.suggestedDiscountPrice ||
+          existing.brand !== item.brand ||
+          existing.department !== item.department
+        ) {
           map.set(item.id, item);
           changed = true;
         }
       }
       return changed ? Array.from(map.values()) : prev;
     });
-  }, []);
+  }, [enrichProductWithMeta]);
 
   const refreshDashboardSummary = useCallback(async () => {
     const lojaId = currentUser?.loja_id || operator.loja_id;
@@ -778,10 +842,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const hydrateProductsByIds = useCallback(async (ids: string[]): Promise<Product[]> => {
     const lojaId = currentUser?.loja_id || operator.loja_id;
     if (!lojaId || ids.length === 0) return [];
-    const fetched = await fetchProductsByIdsFromSupabase(lojaId, ids);
+    const fetched = (await fetchProductsByIdsFromSupabase(lojaId, ids)).map(p => enrichProductWithMeta(p, lojaId));
     mergeProductsInMemory(fetched);
     return fetched;
-  }, [currentUser?.loja_id, operator.loja_id, mergeProductsInMemory]);
+  }, [currentUser?.loja_id, operator.loja_id, mergeProductsInMemory, enrichProductWithMeta]);
 
   const lookupProductByCode = useCallback(async (code: string): Promise<Product | null> => {
     const lojaId = currentUser?.loja_id || operator.loja_id;
@@ -793,22 +857,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (p.ean === clean || p.secondaryEan === clean || p.reducedCode?.toLowerCase() === raw.toLowerCase())
     );
     if (inMemory) return inMemory;
-    const remote = await findProductByCodeFromSupabase(lojaId, raw);
+    const remoteRaw = await findProductByCodeFromSupabase(lojaId, raw);
+    const remote = remoteRaw ? enrichProductWithMeta(remoteRaw, lojaId) : null;
     if (remote) {
       mergeProductsInMemory([remote]);
     }
     return remote;
-  }, [currentUser?.loja_id, operator.loja_id, products, mergeProductsInMemory]);
+  }, [currentUser?.loja_id, operator.loja_id, products, mergeProductsInMemory, enrichProductWithMeta]);
 
   const loadProductsForSector = useCallback(async (sector?: string): Promise<Product[]> => {
     const lojaId = currentUser?.loja_id || operator.loja_id;
     if (!lojaId) return [];
-    const items = await fetchProductsBySectorFromSupabase(lojaId, sector);
+    const items = (await fetchProductsBySectorFromSupabase(lojaId, sector)).map(p => enrichProductWithMeta(p, lojaId));
     const supplierCode = currentUser?.cargo === 'promotor' ? currentUser.codigo_fornecedor?.trim() : undefined;
     const visible = supplierCode ? items.filter(p => p.supplierCode?.trim() === supplierCode) : items;
     mergeProductsInMemory(visible);
     return visible;
-  }, [currentUser?.loja_id, currentUser?.cargo, currentUser?.codigo_fornecedor, operator.loja_id, mergeProductsInMemory]);
+  }, [currentUser?.loja_id, currentUser?.cargo, currentUser?.codigo_fornecedor, operator.loja_id, mergeProductsInMemory, enrichProductWithMeta]);
 
   const refreshProductsFromDatabase = useCallback(async () => {
     const generation = ++productSyncGeneration.current;
@@ -821,7 +886,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (!isSupabaseConfigured()) {
-      const localScoped = loadStoredData<Product[]>(`superpwa_products_${lojaId}`, []);
+      const localScoped = loadStoredData<Product[]>(`superpwa_products_${lojaId}`, []).map(p => enrichProductWithMeta(p, lojaId));
       setProducts(localScoped.filter(p => (p.loja_id === lojaId) && (currentUser?.cargo !== 'promotor' || (Boolean(supplierCode) && p.supplierCode?.trim() === supplierCode))));
       return;
     }
@@ -830,9 +895,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const dbProducts = browserOnline ? await fetchProductsFromSupabase(lojaId) : null;
       if (generation !== productSyncGeneration.current || !dbProducts) return;
+      const enriched = dbProducts.map(p => enrichProductWithMeta(p, lojaId));
       const visibleProducts = currentUser?.cargo === 'promotor'
-        ? dbProducts.filter(p => Boolean(supplierCode) && p.supplierCode?.trim() === supplierCode)
-        : dbProducts;
+        ? enriched.filter(p => Boolean(supplierCode) && p.supplierCode?.trim() === supplierCode)
+        : enriched;
       setLastDatabaseSyncTime(new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       setProducts(visibleProducts);
     } catch (err) {
@@ -840,7 +906,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       if (generation === productSyncGeneration.current) setIsSyncingWithDatabase(false);
     }
-  }, [browserOnline, currentUser, operator.loja_id]);
+  }, [browserOnline, currentUser, operator.loja_id, enrichProductWithMeta]);
 
   const refreshAuditsFromDatabase = useCallback(async () => {
     if (!isSupabaseConfigured()) {
@@ -912,7 +978,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const rowLoja = event.row.loja_id ? String(event.row.loja_id) : '';
       if (!rowLoja || rowLoja !== lojaId) return;
 
-      const mapped = mapProductRow(event.row, lojaId);
+      const mapped = enrichProductWithMeta(mapProductRow(event.row, lojaId), lojaId);
       if (currentUser?.cargo === 'promotor' && (!currentUser.codigo_fornecedor || mapped.supplierCode?.trim() !== currentUser.codigo_fornecedor.trim())) {
         setProducts(prev => prev.filter(p => p.id !== mapped.id));
         scheduleSummaryRefresh();
@@ -967,12 +1033,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Actions
   const addProduct = (newProductData: Omit<Product, 'id'>): Product => {
+    const lojaId = currentUser?.loja_id || operator.loja_id || newProductData.loja_id || '';
+    const classified = autoClassifyProduct(
+      newProductData.name,
+      newProductData.department,
+      newProductData.brand
+    );
     const newProduct: Product = {
       ...newProductData,
-      loja_id: currentUser?.loja_id || operator.loja_id || newProductData.loja_id,
+      brand: newProductData.brand || classified.brand,
+      department: newProductData.department || classified.department,
+      loja_id: lojaId,
       id: `prod-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       lastUpdated: new Date().toISOString(),
     };
+
+    saveProductMetaEntry(lojaId, newProduct.id, {
+      price: newProduct.price,
+      suggestedDiscountPrice: newProduct.suggestedDiscountPrice,
+      discountPercentage: newProduct.discountPercentage,
+      brand: newProduct.brand,
+      department: newProduct.department,
+    });
 
     setProducts(prev => {
       // Se já existir pelo código EAN, atualiza os campos e a quantidade
@@ -984,6 +1066,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...newProduct,
           stock: newProduct.stock,
           category: newProduct.category || copy[existingIdx].category,
+          brand: newProduct.brand || copy[existingIdx].brand,
+          department: newProduct.department || copy[existingIdx].department,
         };
         return copy;
       }
@@ -1029,26 +1113,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       newItems.forEach(item => {
         const cleanEan = item.ean.trim();
+        const itemName = item.name.trim();
         const existing = sectorMap.get(cleanEan);
+        const classified = autoClassifyProduct(
+          itemName || existing?.name || '',
+          item.department || existing?.department,
+          item.brand || existing?.brand
+        );
         if (existing) {
           sectorMap.set(cleanEan, {
             ...existing,
-            name: item.name.trim() || existing.name,
+            name: itemName || existing.name,
             supplierCode: item.supplierCode?.trim() || existing.supplierCode,
             reducedCode: item.reducedCode?.trim() || existing.reducedCode,
             stock: item.quantity,
             category: targetSetor,
+            department: classified.department,
+            brand: classified.brand,
             location: `Gôndola - ${targetSetor}`,
             lastUpdated: new Date().toISOString(),
           });
         } else {
           const newProd: Product = {
             id: `prod-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-            name: item.name.trim(),
+            name: itemName,
             ean: cleanEan,
             supplierCode: item.supplierCode?.trim() || undefined,
             reducedCode: item.reducedCode?.trim() || undefined,
             category: targetSetor,
+            department: classified.department,
+            brand: classified.brand,
             stock: item.quantity,
             minStock: 10,
             price: 9.90,
@@ -1118,12 +1212,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     productId: string, 
     updates: Partial<Product>
   ): Promise<{ success: boolean; error?: string }> => {
+    const targetLoja = currentUser?.loja_id || operator.loja_id || '';
+    const existingProd = products.find(p => p.id === productId);
+    const classified = autoClassifyProduct(
+      updates.name || existingProd?.name || '',
+      updates.department ?? existingProd?.department,
+      updates.brand ?? existingProd?.brand
+    );
+
+    const enrichedUpdates: Partial<Product> = {
+      ...updates,
+      brand: updates.brand ?? existingProd?.brand ?? classified.brand,
+      department: updates.department ?? existingProd?.department ?? classified.department,
+    };
+
+    saveProductMetaEntry(targetLoja, productId, {
+      ...(enrichedUpdates.price !== undefined ? { price: enrichedUpdates.price } : {}),
+      ...(enrichedUpdates.suggestedDiscountPrice !== undefined
+        ? { suggestedDiscountPrice: enrichedUpdates.suggestedDiscountPrice }
+        : {}),
+      ...(enrichedUpdates.discountPercentage !== undefined
+        ? { discountPercentage: enrichedUpdates.discountPercentage }
+        : {}),
+      ...(enrichedUpdates.brand !== undefined ? { brand: enrichedUpdates.brand } : {}),
+      ...(enrichedUpdates.department !== undefined ? { department: enrichedUpdates.department } : {}),
+      ...(enrichedUpdates.rebaixaStatus !== undefined
+        ? { rebaixaStatus: enrichedUpdates.rebaixaStatus }
+        : {}),
+    });
+
     setProducts(prev =>
       prev.map(p => {
         if (p.id !== productId) return p;
         return {
           ...p,
-          ...updates,
+          ...enrichedUpdates,
           isLockedForEdit: false,
           lockedBy: undefined,
           lockedAt: undefined,
@@ -1132,8 +1255,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
 
-    const res = await updateProductInSupabase(productId, updates, currentUser?.loja_id || operator.loja_id);
-    invalidateStockCache(currentUser?.loja_id || operator.loja_id);
+    const res = await updateProductInSupabase(productId, enrichedUpdates, targetLoja);
+    invalidateStockCache(targetLoja);
     return res;
   };
 
@@ -1179,6 +1302,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextStatus: 'pending' | 'confirmed' =
       target.rebaixaStatus === 'pending' ? 'confirmed' : target.rebaixaStatus === 'confirmed' ? 'confirmed' : 'pending';
 
+    const targetLoja = currentUser?.loja_id || operator.loja_id || '';
+    saveProductMetaEntry(targetLoja, id, { rebaixaStatus: nextStatus });
+
     setProducts(prev =>
       prev.map(p =>
         p.id === id
@@ -1191,7 +1317,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    invalidateStockCache(currentUser?.loja_id || operator.loja_id);
+    invalidateStockCache(targetLoja);
 
     triggerScanBeep(true);
     if (nextStatus === 'confirmed') {
@@ -1223,9 +1349,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newValidity;
   };
 
+  const updateValidityItem = (validityId: string, updates: Partial<ValidityItem>) => {
+    setValidities(prev =>
+      prev.map(v => (v.id === validityId ? { ...v, ...updates } : v))
+    );
+  };
+
+  const saveConferredValidity = async (
+    productId: string,
+    expiresOn: string,
+    quantity: number,
+    add = false
+  ): Promise<boolean> => {
+    const lojaId = currentUser?.loja_id || operator.loja_id || '';
+    const linked = products.find(p => p.id === productId);
+    const expected = linked?.stock ?? quantity;
+
+    if (isSupabaseConfigured() && lojaId) {
+      try {
+        const ok = await saveValidityCount(lojaId, productId, expiresOn, quantity, expected, add);
+        if (ok) return true;
+      } catch (err) {
+        console.warn('Falha ao gravar validade na auditoria remota, salvando localmente:', err);
+      }
+    }
+
+    // Fallback local quando offline ou sem Supabase
+    const cleanDate = expiresOn.slice(0, 10);
+    const diffMs = Date.parse(cleanDate) - Date.now();
+    const diffDays = Math.ceil(diffMs / 86400000);
+    const status: 'urgent' | 'warning' | 'ok' = diffDays <= 5 ? 'urgent' : diffDays <= 15 ? 'warning' : 'ok';
+
+    const existing = validities.find(
+      v => v.productId === productId && v.dueDate.slice(0, 10) === cleanDate
+    );
+    if (existing) {
+      updateValidityItem(existing.id, {
+        quantity: add ? existing.quantity + quantity : quantity,
+        status,
+      });
+    } else if (quantity > 0) {
+      addValidity({
+        productId,
+        name: linked?.name || 'Produto em Validade',
+        batch: `LOT-${cleanDate.replace(/-/g, '')}`,
+        dueDate: cleanDate,
+        quantity,
+        status,
+      });
+    }
+    return true;
+  };
+
   const applyDiscount = (validityId: string, percentage: number) => {
     setValidities(prev =>
-      prev.map(v => (v.id === validityId ? { ...v, discountApplied: true } : v))
+      prev.map(v => (v.id === validityId ? { ...v, discountApplied: true, discountPercentage: percentage } : v))
     );
     const item = validities.find(v => v.id === validityId);
     if (item) {
@@ -1235,7 +1413,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           title: 'Desconto Aplicado',
           message: `${percentage}% de desconto aplicado em "${item.name}" para acelerar saída antes do vencimento.`,
           type: 'info',
-          timestamp: new Date().toISOString(),
+          timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
           read: false,
         },
         ...prev,
@@ -1330,15 +1508,254 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => unsub();
   }, [isAuthenticated, operator.loja_id, refreshAvarias]);
 
+  const processExpiredProductsToAvaria = useCallback(
+    async (
+      expiredLots: Array<{
+        product: Product;
+        expiresOn: string;
+        quantity: number;
+        manualValidityId?: string;
+      }>
+    ): Promise<number> => {
+      const lojaId = currentUser?.loja_id || operator.loja_id || '';
+      if (!lojaId || expiredLots.length === 0) return 0;
+
+      const locks = loadProcessedExpiredLocks(lojaId);
+      let movedCount = 0;
+
+      for (const lot of expiredLots) {
+        const cleanDate = lot.expiresOn.slice(0, 10);
+        const qty = Math.max(0, Math.round(lot.quantity));
+        if (!cleanDate || qty <= 0) continue;
+
+        const lockKey = buildExpiredLockKey(lot.product.id, cleanDate);
+        if (locks.has(lockKey)) continue;
+
+        // Trava adicional contra duplicidade em avarias já registradas no mesmo dia/EAN
+        const alreadyInAvarias = avarias.some(
+          a =>
+            a.loja_id === lojaId &&
+            a.tipo_avaria === 'Prazo de validade expirado' &&
+            a.codigo_barras === (lot.product.ean || lot.product.id) &&
+            a.quantidade === qty &&
+            Date.now() - a.timestamp < 7 * 86400000
+        );
+        if (alreadyInAvarias) {
+          markExpiredLotProcessed(lojaId, lockKey);
+          locks.add(lockKey);
+          continue;
+        }
+
+        markExpiredLotProcessed(lojaId, lockKey);
+        locks.add(lockKey);
+
+        const res = await saveAvariaInDatabase({
+          loja_id: lojaId,
+          codigo_barras: lot.product.ean || lot.product.reducedCode || lot.product.id,
+          codigo_reduzido: lot.product.reducedCode,
+          produto_nome: lot.product.name,
+          quantidade: qty,
+          tipo_avaria: 'Prazo de validade expirado',
+          para_troca: false,
+          setor: lot.product.category,
+          registrado_por_nome: 'Automático (Validade Expirada)',
+          registrado_por_matricula: currentUser?.matricula || operator.matricula || 'SISTEMA',
+        });
+
+        if (res.data) {
+          setAvarias(prev => [res.data!, ...prev.filter(a => a.id !== res.data!.id)]);
+
+          // Abate estoque do produto afetado
+          const nextStock = Math.max(0, (lot.product.stock ?? 0) - qty);
+          updateProductStock(lot.product.id, { exact: nextStock });
+          if (isSupabaseConfigured()) {
+            void updateProductInSupabase(lot.product.id, { stock: nextStock }, lojaId);
+          }
+
+          // Zera o lote expirado na origem para sair da lista ativa de validade
+          if (lot.manualValidityId) {
+            setValidities(prev =>
+              prev.map(v =>
+                v.id === lot.manualValidityId
+                  ? { ...v, quantity: 0, autoAvariaProcessed: true }
+                  : v
+              )
+            );
+          } else if (isSupabaseConfigured()) {
+            void saveValidityCount(lojaId, lot.product.id, cleanDate, 0, nextStock, false).catch(() => {});
+          }
+
+          const brDate = cleanDate.split('-').reverse().join('/');
+          const notifId = `notif-expired-avaria-${lockKey}`;
+          const timestampLabel = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+          const notifTitle = 'Produto Vencido Enviado à Avaria';
+          const notifMsg = `${qty}x "${lot.product.name}" venceu em ${brDate}, foi abatido do estoque e enviado automaticamente para Avarias.`;
+
+          saveStoreRoleNotification(lojaId, {
+            id: notifId,
+            title: notifTitle,
+            message: notifMsg,
+            type: 'urgent',
+            timestamp: timestampLabel,
+            readByMatriculas: [],
+            targetRoles: ['gerente', 'gestor', 'adm', 'master', 'saas_admin'],
+            lojaId,
+            createdAt: Date.now(),
+          });
+
+          setNotifications(prev => {
+            if (prev.some(n => n.id === notifId)) return prev;
+            return [
+              {
+                id: notifId,
+                title: notifTitle,
+                message: notifMsg,
+                type: 'urgent',
+                timestamp: timestampLabel,
+                read: false,
+                targetRoles: ['gerente', 'gestor', 'adm', 'master', 'saas_admin'],
+                lojaId,
+              },
+              ...prev,
+            ];
+          });
+
+          const userRoleLower = (currentUser?.cargo || operator.role || '').toLowerCase();
+          const fullRoleLower = (currentUser?.cargoCompleto || operator.cargoCompleto || '').toLowerCase();
+          const isManagerOrGestor =
+            ['gerente', 'adm', 'master', 'saas_admin'].includes(userRoleLower) ||
+            /gerente|gestor/i.test(fullRoleLower);
+
+          if (isManagerOrGestor) {
+            showPWAPushNotification(notifTitle, {
+              body: notifMsg,
+              tag: notifId,
+            });
+          }
+
+          movedCount++;
+        }
+      }
+
+      if (movedCount > 0) {
+        invalidateStockCache(lojaId);
+      }
+      return movedCount;
+    },
+    [avarias, currentUser?.cargo, currentUser?.cargoCompleto, currentUser?.loja_id, currentUser?.matricula, operator.cargoCompleto, operator.loja_id, operator.matricula, operator.role]
+  );
+
+  const notifyExpiringProducts = useCallback(
+    (expiringLots: Array<{ productName: string; daysRemaining: number; quantity: number }>) => {
+      const lojaId = currentUser?.loja_id || operator.loja_id || '';
+      if (!lojaId || expiringLots.length === 0) return;
+
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const sessionKey = `superpwa_expiring_alert_${lojaId}_${todayKey}`;
+      try {
+        if (sessionStorage.getItem(sessionKey) === String(expiringLots.length)) return;
+        sessionStorage.setItem(sessionKey, String(expiringLots.length));
+      } catch {
+        // ignore
+      }
+
+      const criticalCount = expiringLots.filter(i => i.daysRemaining <= 5).length;
+      const warningCount = expiringLots.filter(i => i.daysRemaining > 5 && i.daysRemaining <= 15).length;
+      if (criticalCount === 0 && warningCount === 0) return;
+
+      const firstItem = expiringLots[0];
+      const notifId = `notif-expiring-${lojaId}-${todayKey}`;
+      const title =
+        criticalCount > 0
+          ? `${criticalCount} ${criticalCount === 1 ? 'produto vencendo em até 5 dias' : 'produtos vencendo em até 5 dias'}`
+          : `${warningCount} ${warningCount === 1 ? 'produto em atenção de validade' : 'produtos em atenção de validade'}`;
+      const message =
+        expiringLots.length === 1
+          ? `"${firstItem.productName}" (${firstItem.quantity} un) vence em ${firstItem.daysRemaining}d. Avalie rebaixa sugerida.`
+          : `Destaque: "${firstItem.productName}" (${firstItem.quantity} un · ${firstItem.daysRemaining}d) e mais ${expiringLots.length - 1} itens próximos do vencimento.`;
+
+      setNotifications(prev => {
+        const filtered = prev.filter(n => n.id !== notifId);
+        return [
+          {
+            id: notifId,
+            title,
+            message,
+            type: criticalCount > 0 ? 'urgent' : 'warning',
+            timestamp: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+            read: false,
+            lojaId,
+          },
+          ...filtered,
+        ];
+      });
+    },
+    [currentUser?.loja_id, operator.loja_id]
+  );
+
+  // Carrega notificações persistidas direcionadas ao cargo (gestor / gerente) ao autenticar
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const lojaId = currentUser?.loja_id || operator.loja_id || '';
+    if (!lojaId) return;
+    const myMatricula = currentUser?.matricula || operator.matricula || '';
+    const stored = loadStoreRoleNotifications(lojaId);
+    if (stored.length === 0) return;
+
+    setNotifications(prev => {
+      const existingIds = new Set(prev.map(n => n.id));
+      const additions: NotificationItem[] = stored
+        .filter(s => !existingIds.has(s.id))
+        .map(s => ({
+          id: s.id,
+          title: s.title,
+          message: s.message,
+          type: s.type,
+          timestamp: s.timestamp,
+          read: (s.readByMatriculas || []).includes(myMatricula),
+          targetRoles: s.targetRoles,
+          lojaId: s.lojaId,
+        }));
+      return additions.length > 0 ? [...additions, ...prev] : prev;
+    });
+  }, [isAuthenticated, currentUser?.loja_id, currentUser?.matricula, operator.loja_id, operator.matricula]);
+
+  const isNotificationVisibleForUser = useCallback(
+    (notif: NotificationItem): boolean => {
+      const lojaId = currentUser?.loja_id || operator.loja_id || '';
+      if (notif.lojaId && lojaId && notif.lojaId !== lojaId) return false;
+      if (!notif.targetRoles || notif.targetRoles.length === 0) return true;
+
+      const userRole = (currentUser?.cargo || operator.role || '').toLowerCase();
+      const userFullRole = (currentUser?.cargoCompleto || operator.cargoCompleto || '').toLowerCase();
+
+      return notif.targetRoles.some(target => {
+        const t = target.toLowerCase();
+        return userRole === t || userFullRole.includes(t);
+      });
+    },
+    [currentUser?.cargo, currentUser?.cargoCompleto, currentUser?.loja_id, operator.cargoCompleto, operator.loja_id, operator.role]
+  );
+
+  const visibleNotifications = notifications.filter(isNotificationVisibleForUser);
+
   const markNotificationAsRead = (id: string) => {
+    const lojaId = currentUser?.loja_id || operator.loja_id || '';
+    const myMatricula = currentUser?.matricula || operator.matricula || '';
+    if (lojaId) markStoreRoleNotificationRead(lojaId, id, myMatricula);
     setNotifications(prev => prev.map(n => (n.id === id ? { ...n, read: true } : n)));
   };
 
   const markAllNotificationsAsRead = () => {
-    setNotifications(prev => prev.map(n => ({ ...n, read: true })));
+    const lojaId = currentUser?.loja_id || operator.loja_id || '';
+    const myMatricula = currentUser?.matricula || operator.matricula || '';
+    if (lojaId) markStoreRoleNotificationRead(lojaId, '*', myMatricula);
+    setNotifications(prev =>
+      prev.map(n => (isNotificationVisibleForUser(n) ? { ...n, read: true } : n))
+    );
   };
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadCount = visibleNotifications.filter(n => !n.read).length;
 
   // Scanner modal global state
   const [isScannerOpen, setIsScannerOpen] = useState(false);
@@ -1653,7 +2070,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         unlockProductForEdit,
         updateProductDetails,
         addValidity,
+        updateValidityItem,
+        saveConferredValidity,
         applyDiscount,
+        processExpiredProductsToAvaria,
+        notifyExpiringProducts,
         addAudit,
         updateAudit,
         refreshAuditsFromDatabase,
@@ -1663,7 +2084,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addAvaria,
         refreshAvarias,
 
-        notifications,
+        notifications: visibleNotifications,
         unreadCount,
         markNotificationAsRead,
         markAllNotificationsAsRead,

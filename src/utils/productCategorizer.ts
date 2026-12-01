@@ -594,3 +594,234 @@ export function extractPrimaryKeyword(
   // Fallback: maior palavra significativa (normalmente o substantivo principal).
   return [...words].sort((a, b) => b.length - a.length)[0];
 }
+
+// ============================================================================
+// DETECÇÃO AUTOMÁTICA DE MARCAS DE SUPERMERCADO
+// ============================================================================
+
+export interface BrandRule {
+  brand: string;
+  aliases: string[];
+}
+
+export const BRAND_RULES: BrandRule[] = [
+  // Bebidas Não Alcoólicas & Alcoólicas
+  { brand: 'Coca-Cola', aliases: ['COCA COLA', 'COCA-COLA', 'COCA'] },
+  { brand: 'Pepsi', aliases: ['PEPSI', 'PEPSI COLA'] },
+  { brand: 'Guaraná Antarctica', aliases: ['GUARANA ANTARCTICA', 'ANTARCTICA'] },
+  { brand: 'Fanta', aliases: ['FANTA'] },
+  { brand: 'Sprite', aliases: ['SPRITE'] },
+  { brand: 'Kuat', aliases: ['KUAT'] },
+  { brand: 'Schweppes', aliases: ['SCHWEPPES'] },
+  { brand: 'Del Valle', aliases: ['DEL VALLE', 'DELVALLE'] },
+  { brand: 'Sufresh', aliases: ['SUFRESH'] },
+  { brand: 'Red Bull', aliases: ['RED BULL', 'REDBULL'] },
+  { brand: 'Monster', aliases: ['MONSTER'] },
+  { brand: 'Brahma', aliases: ['BRAHMA'] },
+  { brand: 'Skol', aliases: ['SKOL'] },
+  { brand: 'Heineken', aliases: ['HEINEKEN'] },
+  { brand: 'Amstel', aliases: ['AMSTEL'] },
+  { brand: 'Budweiser', aliases: ['BUDWEISER'] },
+  { brand: 'Spaten', aliases: ['SPATEN'] },
+  { brand: 'Corona', aliases: ['CORONA'] },
+  { brand: 'Stella Artois', aliases: ['STELLA ARTOIS'] },
+  { brand: 'Itaipava', aliases: ['ITAIPAVA'] },
+  { brand: 'Petra', aliases: ['PETRA'] },
+  { brand: 'Bohemia', aliases: ['BOHEMIA'] },
+  { brand: 'Crystal', aliases: ['CRYSTAL'] },
+  { brand: 'Minalba', aliases: ['MINALBA'] },
+  { brand: 'Bonafont', aliases: ['BONAFONT'] },
+
+  // Laticínios & Frios / Carnes
+  { brand: 'Italac', aliases: ['ITALAC'] },
+  { brand: 'Piracanjuba', aliases: ['PIRACANJUBA'] },
+  { brand: 'Parmalat', aliases: ['PARMALAT'] },
+  { brand: 'Elegê', aliases: ['ELEGE'] },
+  { brand: 'Itambé', aliases: ['ITAMBE'] },
+  { brand: 'Danone', aliases: ['DANONE', 'DANONINHO', 'ACTIVIA'] },
+  { brand: 'Vigor', aliases: ['VIGOR'] },
+  { brand: 'Batavo', aliases: ['BATAVO'] },
+  { brand: 'Nestlé', aliases: ['NESTLE', 'NINHO', 'MOLICO', 'CHAMYTO', 'CHANDELLE', 'NESCAU', 'NESCAFE', 'MAGGI', 'GAROTO'] },
+  { brand: 'Président', aliases: ['PRESIDENT'] },
+  { brand: 'Polenghi', aliases: ['POLENGHI'] },
+  { brand: 'Tirolez', aliases: ['TIROLEZ'] },
+  { brand: 'Scala', aliases: ['SCALA'] },
+  { brand: 'Aviação', aliases: ['AVIACAO'] },
+  { brand: 'Qualy', aliases: ['QUALY'] },
+  { brand: 'Doriana', aliases: ['DORIANA'] },
+  { brand: 'Delícia', aliases: ['DELICIA'] },
+  { brand: 'Becel', aliases: ['BECEL'] },
+  { brand: 'Sadia', aliases: ['SADIA'] },
+  { brand: 'Perdigão', aliases: ['PERDIGAO'] },
+  { brand: 'Seara', aliases: ['SEARA'] },
+  { brand: 'Aurora', aliases: ['AURORA'] },
+  { brand: 'Friboi', aliases: ['FRIBOI'] },
+  { brand: 'Swift', aliases: ['SWIFT'] },
+  { brand: 'Ceratti', aliases: ['CERATTI'] },
+  { brand: 'Pif Paf', aliases: ['PIF PAF'] },
+
+  // Mercearia, Grãos, Massas & Condimentos
+  { brand: 'Tio João', aliases: ['TIO JOAO'] },
+  { brand: 'Camil', aliases: ['CAMIL'] },
+  { brand: 'Kicaldo', aliases: ['KICALDO'] },
+  { brand: 'Broto Legal', aliases: ['BROTO LEGAL'] },
+  { brand: 'Prato Fino', aliases: ['PRATO FINO'] },
+  { brand: 'Urbano', aliases: ['URBANO'] },
+  { brand: 'Soya', aliases: ['SOYA'] },
+  { brand: 'Liza', aliases: ['LIZA'] },
+  { brand: 'Gallo', aliases: ['GALLO'] },
+  { brand: 'Andorinha', aliases: ['ANDORINHA'] },
+  { brand: 'Borges', aliases: ['BORGES'] },
+  { brand: 'Renata', aliases: ['RENATA'] },
+  { brand: 'Barilla', aliases: ['BARILLA'] },
+  { brand: 'Adria', aliases: ['ADRIA'] },
+  { brand: 'Galo', aliases: ['GALO'] },
+  { brand: 'Nissin', aliases: ['NISSIN', 'MIOJO'] },
+  { brand: 'Dona Benta', aliases: ['DONA BENTA'] },
+  { brand: 'União', aliases: ['UNIAO'] },
+  { brand: 'Caravelas', aliases: ['CARAVELAS'] },
+  { brand: 'Cisne', aliases: ['CISNE'] },
+  { brand: 'Lebre', aliases: ['LEBRE'] },
+  { brand: 'Heinz', aliases: ['HEINZ'] },
+  { brand: 'Hellmanns', aliases: ['HELLMANNS', 'HELLMANN'] },
+  { brand: 'Arisco', aliases: ['ARISCO'] },
+  { brand: 'Knorr', aliases: ['KNORR'] },
+  { brand: 'Sazón', aliases: ['SAZON'] },
+  { brand: 'Quero', aliases: ['QUERO'] },
+  { brand: 'Elefante', aliases: ['ELEFANTE'] },
+  { brand: 'Fugini', aliases: ['FUGINI'] },
+  { brand: 'Predilecta', aliases: ['PREDILECTA'] },
+  { brand: 'Gomes da Costa', aliases: ['GOMES DA COSTA'] },
+  { brand: 'Coqueiro', aliases: ['COQUEIRO'] },
+  { brand: 'Yoki', aliases: ['YOKI'] },
+  { brand: 'Kitano', aliases: ['KITANO'] },
+
+  // Café, Matinal, Biscoitos & Doces
+  { brand: 'Pilão', aliases: ['PILAO'] },
+  { brand: 'Melitta', aliases: ['MELITTA'] },
+  { brand: '3 Corações', aliases: ['3 CORACOES', 'TRES CORACOES'] },
+  { brand: 'Pelé', aliases: ['CAFE PELE', 'PELE'] },
+  { brand: 'Toddy', aliases: ['TODDY'] },
+  { brand: 'Quaker', aliases: ['QUAKER'] },
+  { brand: 'Kelloggs', aliases: ['KELLOGGS', 'SUCRILHOS'] },
+  { brand: 'Bauducco', aliases: ['BAUDUCCO'] },
+  { brand: 'Visconti', aliases: ['VISCONTI'] },
+  { brand: 'Lacta', aliases: ['LACTA', 'BIS LACTA', 'SONHO DE VALSA'] },
+  { brand: 'Hersheys', aliases: ['HERSHEYS', 'HERSHEY'] },
+  { brand: 'Arcor', aliases: ['ARCOR'] },
+  { brand: 'Marilan', aliases: ['MARILAN'] },
+  { brand: 'Mabel', aliases: ['MABEL'] },
+  { brand: 'Oreo', aliases: ['OREO'] },
+  { brand: 'Passatempo', aliases: ['PASSATEMPO'] },
+  { brand: 'Piraquê', aliases: ['PIRAQUE'] },
+  { brand: 'Vitarella', aliases: ['VITARELLA'] },
+  { brand: 'Elma Chips', aliases: ['ELMA CHIPS', 'DORITOS', 'CHEETOS', 'RUFFLES', 'FANDANGOS'] },
+  { brand: 'Pringles', aliases: ['PRINGLES'] },
+  { brand: 'Fini', aliases: ['FINI'] },
+  { brand: 'Halls', aliases: ['HALLS'] },
+  { brand: 'Trident', aliases: ['TRIDENT'] },
+
+  // Limpeza
+  { brand: 'Ypê', aliases: ['YPE'] },
+  { brand: 'Omo', aliases: ['OMO'] },
+  { brand: 'Brilhante', aliases: ['BRILHANTE'] },
+  { brand: 'Ariel', aliases: ['ARIEL'] },
+  { brand: 'Tixan', aliases: ['TIXAN'] },
+  { brand: 'Comfort', aliases: ['COMFORT'] },
+  { brand: 'Downy', aliases: ['DOWNY'] },
+  { brand: 'Veja', aliases: ['VEJA'] },
+  { brand: 'Vanish', aliases: ['VANISH'] },
+  { brand: 'Pinho Sol', aliases: ['PINHO SOL'] },
+  { brand: 'Qboa', aliases: ['QBOA', 'Q BOA'] },
+  { brand: 'Limpol', aliases: ['LIMPOL'] },
+  { brand: 'Minuano', aliases: ['MINUANO'] },
+  { brand: 'Bombril', aliases: ['BOMBRIL', 'MON BIJOU'] },
+  { brand: 'Scotch-Brite', aliases: ['SCOTCH BRITE'] },
+  { brand: 'SBP', aliases: ['SBP'] },
+  { brand: 'Raid', aliases: ['RAID'] },
+
+  // Higiene Pessoal, Bebê & Pet
+  { brand: 'Dove', aliases: ['DOVE'] },
+  { brand: 'Lux', aliases: ['LUX'] },
+  { brand: 'Protex', aliases: ['PROTEX'] },
+  { brand: 'Palmolive', aliases: ['PALMOLIVE'] },
+  { brand: 'Rexona', aliases: ['REXONA'] },
+  { brand: 'Nivea', aliases: ['NIVEA'] },
+  { brand: 'Colgate', aliases: ['COLGATE'] },
+  { brand: 'Oral-B', aliases: ['ORAL B', 'ORAL-B'] },
+  { brand: 'Sorriso', aliases: ['SORRISO'] },
+  { brand: 'Pantene', aliases: ['PANTENE'] },
+  { brand: 'Seda', aliases: ['SEDA'] },
+  { brand: 'Elseve', aliases: ['ELSEVE'] },
+  { brand: 'Head & Shoulders', aliases: ['HEAD SHOULDERS'] },
+  { brand: 'Johnsons', aliases: ['JOHNSONS', 'JOHNSON'] },
+  { brand: 'Neve', aliases: ['NEVE'] },
+  { brand: 'Personal', aliases: ['PERSONAL'] },
+  { brand: 'Pampers', aliases: ['PAMPERS'] },
+  { brand: 'Huggies', aliases: ['HUGGIES'] },
+  { brand: 'Always', aliases: ['ALWAYS'] },
+  { brand: 'Intimus', aliases: ['INTIMUS'] },
+  { brand: 'Gillette', aliases: ['GILLETTE'] },
+  { brand: 'Pedigree', aliases: ['PEDIGREE'] },
+  { brand: 'Whiskas', aliases: ['WHISKAS'] },
+  { brand: 'Golden', aliases: ['GOLDEN'] },
+  { brand: 'Magnus', aliases: ['MAGNUS'] },
+];
+
+export const KNOWN_BRANDS: string[] = BRAND_RULES.map(r => r.brand);
+
+/**
+ * Identifica a marca automaticamente a partir da descrição do produto
+ * (e opcionalmente do código/nome do fornecedor), sem entrada manual.
+ */
+export function detectProductBrand(productName: string): string {
+  const rawUpper = String(productName || '')
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!rawUpper) return 'Sem Marca';
+
+  for (const rule of BRAND_RULES) {
+    for (const alias of rule.aliases) {
+      const normalizedAlias = alias
+        .toUpperCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^A-Z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!normalizedAlias) continue;
+      const regex = new RegExp(`(?:^|\\s)${escapeRegExp(normalizedAlias)}(?:$|\\s)`, 'i');
+      if (regex.test(rawUpper)) {
+        return rule.brand;
+      }
+    }
+  }
+
+  return 'Outras Marcas';
+}
+
+export function resolveBrand(rawBrand: string | undefined | null, productName: string): string {
+  const clean = String(rawBrand || '').trim();
+  if (clean && !['OUTRAS MARCAS', 'SEM MARCA', 'GERAL', 'N/A', '-'].includes(clean.toUpperCase())) {
+    return clean;
+  }
+  return detectProductBrand(productName);
+}
+
+export function autoClassifyProduct(
+  productName: string,
+  rawCategory?: string | null,
+  rawBrand?: string | null,
+  customRules?: CategoryRules | null
+): { department: ProductCategory; brand: string } {
+  return {
+    department: resolveCategory(rawCategory, productName, customRules),
+    brand: resolveBrand(rawBrand, productName),
+  };
+}
+

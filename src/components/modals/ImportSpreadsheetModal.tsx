@@ -31,7 +31,7 @@ import {
 import { encryptProductList } from '../../utils/crypto';
 import { triggerScanBeep } from '../../utils/haptics';
 import { sanitizeSpreadsheetCell, sanitizeIdentifier, sanitizeBarcode, validatePositiveInt } from '../../utils/security';
-import { resolveCategory, type CategoryRules } from '../../utils/productCategorizer';
+import { resolveCategory, detectProductBrand, type CategoryRules } from '../../utils/productCategorizer';
 
 interface ImportSpreadsheetModalProps {
   isOpen: boolean;
@@ -277,6 +277,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
       const department = name
         ? resolveCategory(sourceCategory, name, customCategoryRules)
         : 'Outros';
+      const brand = name ? detectProductBrand(name) : 'Sem Marca';
 
       const errors: string[] = [];
       if (!name) errors.push('Descrição ausente');
@@ -290,6 +291,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
         quantity,
         setor,
         department,
+        brand,
         sourceCategory: sourceCategory || undefined,
         isValid: errors.length === 0,
         errors,
@@ -413,6 +415,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
         setor: selectedSetor,
         sector: selectedSetor,
         department: item.original.department,
+        brand: item.original.brand,
       }));
       importProductsBatch(itemsToBatch, selectedSetor, operator.loja_id || '');
 

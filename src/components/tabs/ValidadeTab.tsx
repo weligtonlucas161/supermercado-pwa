@@ -3,13 +3,10 @@ import {
   Search,
   Plus,
   Calendar,
-  Tag,
   Barcode,
-  ChevronRight,
   RefreshCw,
-  CheckCircle2,
-  AlertTriangle,
-  Lock,
+  BellRing,
+  PackageX,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { formatValidityDate, readValidityCounts, type ValidityCount } from '../../services/validityAudit';
@@ -17,21 +14,22 @@ import { Product, ValidityItem } from '../../types';
 import { NewValidityModal } from '../modals/NewValidityModal';
 import { ValidityDetailModal } from '../modals/ValidityDetailModal';
 import { ProductDetailModal } from '../modals/ProductDetailModal';
+import { ProductCard } from '../common/ProductCard';
+import { getDaysUntilExpiry, getSemaphoreStyle } from '../../utils/validityUtils';
+import { autoClassifyProduct } from '../../utils/productCategorizer';
 
-interface SelectedValidityContext {
-  productId: string;
-  snapshotProduct: Product | null;
+interface ValidityEntry {
+  product: Product;
   conferredRows: ValidityCount[];
   manualValidities: ValidityItem[];
+  nearestDate: string;
+  days: number;
+  status: 'expired' | 'urgent' | 'warning' | 'ok';
+  totalQuantity: number;
+  datesCount: number;
+  batchLabel?: string;
+  discountApplied?: boolean;
 }
-
-const getDaysDiff = (isoDate: string): number => {
-  const parsed = Date.parse(isoDate);
-  if (Number.isNaN(parsed)) return 999;
-  const today = new Date();
-  const todayUtc = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-  return Math.round((parsed - todayUtc) / 86400000);
-};
 
 const formatDateLabel = (isoDate: string): string => {
   if (!isoDate) return '—';
@@ -42,21 +40,25 @@ export const ValidadeTab: React.FC = () => {
   const {
     validities,
     darkMode,
-    applyDiscount,
     storeColor,
     products,
     currentUser,
+    operator,
     hydrateProductsByIds,
     openScanner,
+    processExpiredProductsToAvaria,
+    notifyExpiringProducts,
   } = useApp();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [filter, setFilter] = useState<'all' | 'urgent' | 'warning' | 'ok'>('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [selectedValidity, setSelectedValidity] = useState<SelectedValidityContext | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const [selectedFallbackProduct, setSelectedFallbackProduct] = useState<Product | null>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [autoMovedNotice, setAutoMovedNotice] = useState<number>(0);
 
-  const store = currentUser?.loja_id || '';
+  const store = currentUser?.loja_id || operator.loja_id || '';
   const auditScope = JSON.stringify([store, currentUser?.id, currentUser?.setor, currentUser?.cargo]);
   const [auditResults, setAuditResults] = useState<{ scope: string; rows: ValidityCount[]; error?: boolean } | null>(null);
   const [isHydratingProducts, setIsHydratingProducts] = useState(false);
@@ -122,7 +124,7 @@ export const ValidadeTab: React.FC = () => {
   const productById = useMemo(() => {
     const map = new Map<string, Product>();
     for (const p of products) {
-      if (!store || p.loja_id === store) {
+      if (!store || !p.loja_id || p.loja_id === store) {
         map.set(p.id, p);
       }
     }
@@ -132,10 +134,11 @@ export const ValidadeTab: React.FC = () => {
   const manualValiditiesByProductId = useMemo(() => {
     const map = new Map<string, ValidityItem[]>();
     for (const v of validities) {
-      if (!v.productId) continue;
-      const list = map.get(v.productId);
+      if (v.quantity <= 0 || v.autoAvariaProcessed) continue;
+      const key = v.productId || `manual-${v.id}`;
+      const list = map.get(key);
       if (list) list.push(v);
-      else map.set(v.productId, [v]);
+      else map.set(key, [v]);
     }
     return map;
   }, [validities]);
@@ -144,6 +147,7 @@ export const ValidadeTab: React.FC = () => {
     const map = new Map<string, ValidityCount[]>();
     if (!auditResults || auditResults.scope !== auditScope) return map;
     for (const count of auditResults.rows) {
+      if (count.quantity <= 0) continue;
       const list = map.get(count.product_id);
       if (list) list.push(count);
       else map.set(count.product_id, [count]);
@@ -151,64 +155,175 @@ export const ValidadeTab: React.FC = () => {
     return map;
   }, [auditResults, auditScope]);
 
-  const auditCards = useMemo(() => {
-    if (!auditResults || auditResults.scope !== auditScope) return [];
-    const term = searchTerm.trim().toLowerCase();
+  // Consolida lotes conferidos + lotes manuais por produto
+  const allEntries = useMemo<ValidityEntry[]>(() => {
+    const allKeys = new Set<string>([
+      ...Array.from(conferredRowsByProductId.keys()),
+      ...Array.from(manualValiditiesByProductId.keys()),
+    ]);
 
-    return Array.from(conferredRowsByProductId.entries())
-      .flatMap(([productId, rows]) => {
-        const product = productById.get(productId);
-        if (!product) return [];
-        const days = getDaysDiff(rows[0].expires_on);
-        const status: 'urgent' | 'warning' | 'ok' = days < 5 ? 'urgent' : days < 15 ? 'warning' : 'ok';
-        if (filter !== 'all' && filter !== status) return [];
-        if (
-          term &&
-          ![
-            product.name,
-            product.ean,
-            product.secondaryEan ?? '',
-            product.reducedCode ?? '',
-            product.supplierCode ?? '',
-            product.category ?? '',
-          ].some(value => value.toLowerCase().includes(term))
-        ) {
-          return [];
-        }
-        return [
-          {
-            product,
-            rows,
-            days,
-            status,
-            total: rows.reduce((sum, row) => sum + row.quantity, 0),
-          },
-        ];
-      })
-      .sort((a, b) => a.days - b.days);
-  }, [auditResults, auditScope, conferredRowsByProductId, productById, filter, searchTerm]);
+    const entries: ValidityEntry[] = [];
 
-  const filteredManual = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase();
-    return validities.filter(item => {
-      const linked = item.productId ? productById.get(item.productId) : undefined;
-      const matchesSearch =
-        !term ||
-        item.name.toLowerCase().includes(term) ||
-        item.batch.toLowerCase().includes(term) ||
-        (linked?.ean || '').toLowerCase().includes(term) ||
-        (linked?.reducedCode || '').toLowerCase().includes(term);
+    for (const key of allKeys) {
+      const confRows = (conferredRowsByProductId.get(key) || []).filter(r => r.quantity > 0);
+      const manRows = (manualValiditiesByProductId.get(key) || []).filter(
+        m => m.quantity > 0 && !m.autoAvariaProcessed
+      );
 
-      if (filter === 'urgent') return matchesSearch && item.status === 'urgent';
-      if (filter === 'warning') return matchesSearch && item.status === 'warning';
-      if (filter === 'ok') return matchesSearch && item.status === 'ok';
-      return matchesSearch;
+      if (confRows.length === 0 && manRows.length === 0) continue;
+
+      let product = productById.get(key);
+      if (!product && manRows.length > 0) {
+        const ref = manRows[0];
+        const classified = autoClassifyProduct(ref.name);
+        product = {
+          id: ref.productId || key,
+          name: ref.name,
+          ean: '',
+          category: 'MERCEARIA',
+          department: classified.department,
+          brand: classified.brand,
+          stock: manRows.reduce((s, m) => s + m.quantity, 0),
+          minStock: 10,
+          price: ref.sellingPrice ?? 0,
+          suggestedDiscountPrice: ref.suggestedDiscountPrice,
+          discountPercentage: ref.discountPercentage,
+          loja_id: store,
+        };
+      }
+      if (!product) continue;
+
+      const allDates = [
+        ...confRows.map(r => ({ date: r.expires_on.slice(0, 10), qty: r.quantity })),
+        ...manRows.map(m => ({ date: m.dueDate.slice(0, 10), qty: m.quantity })),
+      ].sort((a, b) => getDaysUntilExpiry(a.date) - getDaysUntilExpiry(b.date));
+
+      if (allDates.length === 0) continue;
+
+      const nearestDate = allDates[0].date;
+      const days = getDaysUntilExpiry(nearestDate);
+      const semaphore = getSemaphoreStyle(days);
+      const totalQuantity = allDates.reduce((sum, d) => sum + d.qty, 0);
+
+      entries.push({
+        product,
+        conferredRows: [...confRows].sort((a, b) => a.expires_on.localeCompare(b.expires_on)),
+        manualValidities: [...manRows].sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+        nearestDate,
+        days,
+        status: semaphore.level,
+        totalQuantity,
+        datesCount: allDates.length,
+        batchLabel: manRows[0]?.batch,
+        discountApplied: manRows.some(m => m.discountApplied),
+      });
+    }
+
+    // Ordenação confirmada: Data mais próxima primeiro -> Maior quantidade para menor
+    return entries.sort((a, b) => {
+      if (a.days !== b.days) return a.days - b.days;
+      return b.totalQuantity - a.totalQuantity;
     });
-  }, [validities, productById, searchTerm, filter]);
+  }, [conferredRowsByProductId, manualValiditiesByProductId, productById, store]);
 
-  const liveSelectedProduct = selectedValidity
-    ? productById.get(selectedValidity.productId) || selectedValidity.snapshotProduct
+  // Move automaticamente produtos vencidos para Avaria (com trava anti-duplicidade) e notifica gestor/gerente
+  useEffect(() => {
+    if (!store || allEntries.length === 0) return;
+
+    const expiredLots: Array<{
+      product: Product;
+      expiresOn: string;
+      quantity: number;
+      manualValidityId?: string;
+    }> = [];
+
+    for (const entry of allEntries) {
+      for (const r of entry.conferredRows) {
+        if (getDaysUntilExpiry(r.expires_on) < 0 && r.quantity > 0) {
+          expiredLots.push({
+            product: entry.product,
+            expiresOn: r.expires_on,
+            quantity: r.quantity,
+          });
+        }
+      }
+      for (const m of entry.manualValidities) {
+        if (getDaysUntilExpiry(m.dueDate) < 0 && m.quantity > 0 && !m.autoAvariaProcessed) {
+          expiredLots.push({
+            product: entry.product,
+            expiresOn: m.dueDate,
+            quantity: m.quantity,
+            manualValidityId: m.id,
+          });
+        }
+      }
+    }
+
+    if (expiredLots.length === 0) return;
+
+    void processExpiredProductsToAvaria(expiredLots).then(moved => {
+      if (moved > 0) {
+        setAutoMovedNotice(prev => prev + moved);
+        loadConferredValidities();
+      }
+    });
+  }, [store, allEntries, processExpiredProductsToAvaria, loadConferredValidities]);
+
+  // Notifica sobre produtos próximos do vencimento (0-15 dias)
+  useEffect(() => {
+    const expiringSoon = allEntries
+      .filter(e => e.days >= 0 && e.days <= 15 && e.totalQuantity > 0)
+      .map(e => ({
+        productName: e.product.name,
+        daysRemaining: e.days,
+        quantity: e.totalQuantity,
+      }));
+
+    if (expiringSoon.length > 0) {
+      notifyExpiringProducts(expiringSoon);
+    }
+  }, [allEntries, notifyExpiringProducts]);
+
+  // Filtra apenas ativos (itens vencidos vão direto para Avaria)
+  const activeEntries = useMemo(
+    () => allEntries.filter(e => e.days >= 0 && e.totalQuantity > 0),
+    [allEntries]
+  );
+
+  const visibleEntries = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    return activeEntries.filter(entry => {
+      if (filter !== 'all' && entry.status !== filter) return false;
+      if (!term) return true;
+      const p = entry.product;
+      return [
+        p.name,
+        p.ean,
+        p.secondaryEan ?? '',
+        p.reducedCode ?? '',
+        p.supplierCode ?? '',
+        p.category ?? '',
+        p.brand ?? '',
+        p.department ?? '',
+        entry.batchLabel ?? '',
+      ].some(val => val.toLowerCase().includes(term));
+    });
+  }, [activeEntries, filter, searchTerm]);
+
+  const expiringUrgentCount = activeEntries.filter(e => e.days <= 5).length;
+  const expiringWarningCount = activeEntries.filter(e => e.days > 5 && e.days <= 15).length;
+
+  const liveSelectedProduct = selectedProductId
+    ? productById.get(selectedProductId) || selectedFallbackProduct
     : null;
+
+  const liveConferredRows = selectedProductId
+    ? conferredRowsByProductId.get(selectedProductId) || []
+    : [];
+
+  const liveManualValidities = selectedProductId
+    ? manualValiditiesByProductId.get(selectedProductId) || []
+    : [];
 
   const liveEditingProduct = editingProduct
     ? productById.get(editingProduct.id) || editingProduct
@@ -230,8 +345,8 @@ export const ValidadeTab: React.FC = () => {
             Controle de Validades
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Monitore lotes e validades conferidas ({auditCards.length + filteredManual.length}{' '}
-            {auditCards.length + filteredManual.length === 1 ? 'item' : 'itens'}). Toque em um produto para ver detalhes.
+            Ordenado pela data mais próxima e maior quantidade ({visibleEntries.length}{' '}
+            {visibleEntries.length === 1 ? 'produto' : 'produtos'}). Toque em um item para editar preços, rebaixa e lotes.
           </p>
         </div>
 
@@ -257,13 +372,51 @@ export const ValidadeTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Busca, Filtro e Scanner */}
+      {/* Resumo de Alertas de Vencimento e Movimentação Automática para Avaria */}
+      {(expiringUrgentCount > 0 || expiringWarningCount > 0) && (
+        <div className="p-3 rounded-2xl border border-amber-300 bg-amber-50/80 text-xs text-amber-950 flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <BellRing className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>Alerta de Validade:</strong>{' '}
+              {expiringUrgentCount > 0 && `${expiringUrgentCount} em vermelho (0-5d)`}
+              {expiringUrgentCount > 0 && expiringWarningCount > 0 && ' · '}
+              {expiringWarningCount > 0 && `${expiringWarningCount} em amarelo (6-15d)`}.
+            </span>
+          </div>
+          <span className="text-[11px] font-bold text-amber-800">
+            Semáforo ativo nas bordas
+          </span>
+        </div>
+      )}
+
+      {autoMovedNotice > 0 && (
+        <div className="p-3 rounded-2xl border border-rose-300 bg-rose-50 text-xs text-rose-900 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <PackageX className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>
+              <strong>{autoMovedNotice}</strong>{' '}
+              {autoMovedNotice === 1 ? 'lote vencido foi movido' : 'lotes vencidos foram movidos'} automaticamente para{' '}
+              <strong>Avarias</strong> com notificação enviada a Gestor e Gerente.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAutoMovedNotice(0)}
+            className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer shrink-0"
+          >
+            Ocultar
+          </button>
+        </div>
+      )}
+
+      {/* Busca, Filtro por Semáforo e Scanner */}
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
           <input
             type="text"
-            placeholder="Buscar por produto, EAN, cód. reduzido ou lote..."
+            placeholder="Buscar por produto, marca, categoria, EAN ou lote..."
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
             className={`w-full pl-9 pr-4 py-2.5 rounded-2xl text-xs border focus:outline-none focus:ring-2 focus:ring-emerald-500 transition ${
@@ -284,10 +437,10 @@ export const ValidadeTab: React.FC = () => {
                 : 'bg-white dark:bg-slate-900 border-slate-200 text-slate-700'
             }`}
           >
-            <option value="all">Todos os status</option>
-            <option value="urgent">Urgentes (&lt; 5 dias)</option>
-            <option value="warning">Atenção (&lt; 15 dias)</option>
-            <option value="ok">Regulares (&gt; 15 dias)</option>
+            <option value="all">Todos os prazos</option>
+            <option value="urgent">Vermelho (0-5 dias)</option>
+            <option value="warning">Amarelo (6-15 dias)</option>
+            <option value="ok">Verde (&gt; 15 dias)</option>
           </select>
 
           <button
@@ -306,9 +459,9 @@ export const ValidadeTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Lista de Validades (Mesmo padrão de cards do Estoque) */}
+      {/* Lista de Produtos em Validade usando o MESMO ProductCard do Estoque */}
       <div className="space-y-2.5">
-        {isLoadingList && auditCards.length === 0 && (
+        {isLoadingList && visibleEntries.length === 0 && (
           <div role="status" className="text-center py-12 rounded-3xl border border-dashed border-slate-200 dark:border-slate-800 space-y-2.5">
             <RefreshCw className="w-7 h-7 text-emerald-500 animate-spin mx-auto" />
             <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
@@ -330,276 +483,63 @@ export const ValidadeTab: React.FC = () => {
           </div>
         )}
 
-        {/* Cards de Validades Conferidas */}
-        {auditCards.map(({ product, rows, days, status, total }) => {
-          const isRebaixaPending = product.rebaixaStatus === 'pending';
-          const isRebaixaConfirmed = product.rebaixaStatus === 'confirmed';
-          const isLowStock = product.stock <= product.minStock;
-          const nearestIso = rows[0].expires_on;
+        {visibleEntries.map((entry) => (
+          <ProductCard
+            key={entry.product.id}
+            product={entry.product}
+            darkMode={darkMode}
+            mode="validity"
+            validityInfo={{
+              expiringQuantity: entry.totalQuantity,
+              nearestDateIso: entry.nearestDate,
+              nearestDateLabel: formatDateLabel(entry.nearestDate),
+              daysRemaining: entry.days,
+              datesCount: entry.datesCount,
+              batchLabel: entry.batchLabel,
+              discountApplied: entry.discountApplied,
+            }}
+            onSelectProduct={(p) => {
+              setSelectedProductId(p.id);
+              setSelectedFallbackProduct(p);
+            }}
+          />
+        ))}
 
-          const statusTone =
-            status === 'urgent'
-              ? {
-                  iconBg: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
-                  text: 'text-rose-600 dark:text-rose-400',
-                  badge: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/25',
-                  label: days < 0 ? 'Vencido' : 'Crítico (< 5d)',
-                }
-              : status === 'warning'
-              ? {
-                  iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
-                  text: 'text-amber-700 dark:text-amber-400',
-                  badge: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/25',
-                  label: 'Atenção (< 15d)',
-                }
-              : {
-                  iconBg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-                  text: 'text-emerald-700 dark:text-emerald-400',
-                  badge: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
-                  label: 'Regular',
-                };
-
-          return (
-            <div
-              key={product.id}
-              role="button"
-              tabIndex={0}
-              onClick={() =>
-                setSelectedValidity({
-                  productId: product.id,
-                  snapshotProduct: product,
-                  conferredRows: rows,
-                  manualValidities: manualValiditiesByProductId.get(product.id) || [],
-                })
-              }
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setSelectedValidity({
-                    productId: product.id,
-                    snapshotProduct: product,
-                    conferredRows: rows,
-                    manualValidities: manualValiditiesByProductId.get(product.id) || [],
-                  });
-                }
-              }}
-              className={`relative p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer shadow-xs hover:border-emerald-500/50 hover:shadow-md transition-all active:scale-[0.99] ${
-                isRebaixaPending
-                  ? 'animate-rebaixa-blink border-amber-400'
-                  : isRebaixaConfirmed
-                  ? 'bg-amber-50/70 border-amber-300'
-                  : darkMode
-                  ? 'bg-slate-800/90 border-slate-700'
-                  : 'bg-white dark:bg-slate-900 border-slate-200'
-              }`}
-            >
-              <div className="flex items-start gap-3 min-w-0">
-                <div className={`p-2.5 rounded-xl shrink-0 ${statusTone.iconBg}`}>
-                  <Calendar className="w-5 h-5" />
-                </div>
-
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h4 className="text-xs font-bold text-slate-900 dark:text-white">{product.name}</h4>
-                    <span className={`text-[10px] px-2 py-0.5 rounded-md font-bold border ${statusTone.badge}`}>
-                      {statusTone.label}
-                    </span>
-                    {isRebaixaConfirmed && (
-                      <span className="bg-amber-500/15 text-amber-800 text-[10px] px-2 py-0.5 rounded-md font-black uppercase border border-amber-500/30 flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3 text-amber-600" /> Rebaixa
-                      </span>
-                    )}
-                    {product.isLockedForEdit && (
-                      <span className="bg-amber-500/15 text-amber-700 text-[10px] px-2 py-0.5 rounded-md font-bold border border-amber-500/30 flex items-center gap-1">
-                        <Lock className="w-3 h-3 text-amber-500" /> Em edição
-                      </span>
-                    )}
-                    {isLowStock && (
-                      <span className="bg-amber-500/15 text-amber-700 text-[10px] px-2 py-0.5 rounded-md font-bold border border-amber-500/20 flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3 text-amber-500" /> Estoque Baixo
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 font-mono">
-                    <span>EAN: {product.ean}</span>
-                    {product.reducedCode && <span>· Reduzido: {product.reducedCode}</span>}
-                    {product.supplierCode && <span>· Forn: {product.supplierCode}</span>}
-                    {product.category && (
-                      <span>
-                        · <span className="font-sans text-slate-500 dark:text-slate-400 font-medium">{product.category}</span>
-                      </span>
-                    )}
-                  </div>
-
-                  <p className={`text-xs font-extrabold ${statusTone.text}`}>
-                    {days < 0 ? 'Venceu em ' : 'Próx. vencimento: '}
-                    {formatDateLabel(nearestIso)} · {rows.length}{' '}
-                    {rows.length === 1 ? 'data conferida' : 'datas conferidas'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between sm:justify-end gap-3 border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-700/60 shrink-0">
-                <div className="text-left sm:text-right">
-                  <div className="text-base font-black text-slate-800 dark:text-slate-100 tabular-nums">
-                    {total} <span className="text-[10px] font-normal text-slate-400">un</span>
-                  </div>
-                  <div className="text-[10px] text-slate-400 tabular-nums">
-                    Saldo estoque: {product.stock} un
-                  </div>
-                </div>
-
-                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-              </div>
+        {!isLoadingList &&
+          visibleEntries.length === 0 &&
+          (!store || (auditResults?.scope === auditScope && !auditResults.error)) && (
+            <div className="text-center py-12 rounded-3xl border border-dashed border-slate-200 dark:border-slate-800">
+              <Calendar className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+              <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Nenhum lote ativo encontrado</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Tente alterar o filtro ou cadastre um novo lote.</p>
             </div>
-          );
-        })}
-
-        {/* Cards de Lotes Lançados Manualmente */}
-        {filteredManual.map(item => {
-          const linkedProduct = item.productId ? productById.get(item.productId) || null : null;
-          const days = getDaysDiff(item.dueDate);
-          const statusTone =
-            item.status === 'urgent'
-              ? {
-                  iconBg: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
-                  text: 'text-rose-600 dark:text-rose-400',
-                  badge: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/25',
-                  label: days < 0 ? 'Vencido' : 'Crítico (< 5d)',
-                }
-              : item.status === 'warning'
-              ? {
-                  iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
-                  text: 'text-amber-700 dark:text-amber-400',
-                  badge: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/25',
-                  label: 'Atenção (< 15d)',
-                }
-              : {
-                  iconBg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-                  text: 'text-emerald-700 dark:text-emerald-400',
-                  badge: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
-                  label: 'Regular',
-                };
-
-          return (
-            <div
-              key={item.id}
-              role="button"
-              tabIndex={0}
-              onClick={() =>
-                setSelectedValidity({
-                  productId: item.productId,
-                  snapshotProduct: linkedProduct,
-                  conferredRows: conferredRowsByProductId.get(item.productId) || [],
-                  manualValidities: [item],
-                })
-              }
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setSelectedValidity({
-                    productId: item.productId,
-                    snapshotProduct: linkedProduct,
-                    conferredRows: conferredRowsByProductId.get(item.productId) || [],
-                    manualValidities: [item],
-                  });
-                }
-              }}
-              className={`relative p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer shadow-xs hover:border-emerald-500/50 hover:shadow-md transition-all active:scale-[0.99] ${
-                darkMode ? 'bg-slate-800/90 border-slate-700' : 'bg-white dark:bg-slate-900 border-slate-200'
-              }`}
-            >
-              <div className="flex items-start gap-3 min-w-0">
-                <div className={`p-2.5 rounded-xl shrink-0 ${statusTone.iconBg}`}>
-                  <Calendar className="w-5 h-5" />
-                </div>
-
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h4 className="text-xs font-bold text-slate-900 dark:text-white">{item.name}</h4>
-                    <span className={`text-[10px] px-2 py-0.5 rounded-md font-bold border ${statusTone.badge}`}>
-                      {statusTone.label}
-                    </span>
-                    {item.discountApplied && (
-                      <span className="text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 rounded-md border border-emerald-500/20">
-                        Remarcado
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 font-mono">
-                    <span>Lote: {item.batch}</span>
-                    {linkedProduct?.ean && <span>· EAN: {linkedProduct.ean}</span>}
-                    {linkedProduct?.category && (
-                      <span>
-                        · <span className="font-sans text-slate-500 dark:text-slate-400 font-medium">{linkedProduct.category}</span>
-                      </span>
-                    )}
-                  </div>
-
-                  <p className={`text-xs font-extrabold ${statusTone.text}`}>
-                    Vence: {formatDateLabel(item.dueDate)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between sm:justify-end gap-3 border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 dark:border-slate-700/60 shrink-0">
-                <div className="text-left sm:text-right">
-                  <div className="text-base font-black text-slate-800 dark:text-slate-100 tabular-nums">
-                    {item.quantity} <span className="text-[10px] font-normal text-slate-400">un</span>
-                  </div>
-                  <div className="text-[10px] text-slate-400">
-                    {linkedProduct ? `Saldo estoque: ${linkedProduct.stock} un` : 'Lote manual'}
-                  </div>
-                </div>
-
-                {item.status === 'urgent' && !item.discountApplied && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      applyDiscount(item.id, 30);
-                    }}
-                    className="text-[11px] font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 border border-rose-500/30 px-2.5 py-1.5 rounded-xl flex items-center gap-1 transition cursor-pointer"
-                  >
-                    <Tag className="w-3.5 h-3.5" /> Aplicar -30%
-                  </button>
-                )}
-
-                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-              </div>
-            </div>
-          );
-        })}
-
-        {/* Estado vazio */}
-        {!isLoadingList && filteredManual.length === 0 && auditCards.length === 0 && (!store || (auditResults?.scope === auditScope && !auditResults.error)) && (
-          <div className="text-center py-12 rounded-3xl border border-dashed border-slate-200 dark:border-slate-800">
-            <Calendar className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-            <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Nenhum lote encontrado</p>
-            <p className="text-[11px] text-slate-400 mt-0.5">Tente alterar o filtro ou cadastre um novo lote.</p>
-          </div>
-        )}
+          )}
       </div>
 
       {/* Modal de Lançamento de Novo Lote */}
       <NewValidityModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} />
 
-      {/* Modal Completo de Detalhes do Produto + Validades */}
+      {/* Modal Completo de Validade (Edição de Quantidade, Preço, Rebaixa e Múltiplas Validades) */}
       <ValidityDetailModal
-        isOpen={Boolean(selectedValidity)}
-        onClose={() => setSelectedValidity(null)}
+        isOpen={Boolean(selectedProductId)}
+        onClose={() => {
+          setSelectedProductId(null);
+          setSelectedFallbackProduct(null);
+        }}
         product={liveSelectedProduct}
-        conferredRows={selectedValidity?.conferredRows || []}
-        manualValidities={selectedValidity?.manualValidities || []}
+        conferredRows={liveConferredRows}
+        manualValidities={liveManualValidities}
+        onValidityChanged={() => {
+          loadConferredValidities();
+        }}
         onOpenEditProduct={(prod) => {
-          setSelectedValidity(null);
+          setSelectedProductId(null);
+          setSelectedFallbackProduct(null);
           setEditingProduct(prod);
         }}
       />
 
-      {/* Modal de Edição Concorrente do Produto (aberto ao clicar em Editar Produto) */}
+      {/* Modal de Ficha Completa do Produto */}
       <ProductDetailModal
         isOpen={Boolean(liveEditingProduct)}
         product={liveEditingProduct}
@@ -608,4 +548,3 @@ export const ValidadeTab: React.FC = () => {
     </div>
   );
 };
-
