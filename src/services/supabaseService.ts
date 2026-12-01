@@ -1697,6 +1697,44 @@ export async function fetchStockPaginatedFromSupabase(
   const PRODUCT_COLUMNS =
     'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em';
 
+  // Atalho O(1) via ean_hash quando a busca é exclusivamente por código de barras numérico
+  const trimmedSearch = params.searchTerm?.trim() || '';
+  const cleanBarcodeSearch = trimmedSearch.replace(/[^0-9]/g, '');
+  const isPureExactBarcodeQuery =
+    Boolean(cleanBarcodeSearch) &&
+    cleanBarcodeSearch.length >= 8 &&
+    cleanBarcodeSearch === trimmedSearch &&
+    params.codigoFornecedor === undefined &&
+    !nomeFornecedor &&
+    (!params.category || params.category === 'all') &&
+    (!params.department || params.department === 'all');
+
+  if (isPureExactBarcodeQuery && page === 0) {
+    const hash = await hashEan(cleanBarcodeSearch);
+    if (hash) {
+      let hashQuery = client
+        .from('produtos')
+        .select(PRODUCT_COLUMNS)
+        .eq('loja_id', cleanLojaId)
+        .eq('ean_hash', hash)
+        .limit(10);
+      if (params.onlyRuptures) hashQuery = hashQuery.lte('quantidade', 10);
+      if (params.signal) hashQuery = hashQuery.abortSignal(params.signal);
+      const { data: exactRows, error: exactErr } = await hashQuery;
+      params.signal?.throwIfAborted();
+      if (!exactErr && exactRows && exactRows.length > 0) {
+        const mappedExact = exactRows.map(r => mapProductRow(r as Record<string, unknown>, cleanLojaId));
+        return {
+          items: mappedExact,
+          totalCount: mappedExact.length,
+          page: 0,
+          pageSize,
+          hasMore: false,
+        };
+      }
+    }
+  }
+
   // Campos de produto são cifrados com IV aleatório. SQL não pode comparar
   // codigo_fornecedor/nome cifrados com o texto informado pelo usuário.
   // Para filtros de conteúdo, varremos em lotes e filtramos após descriptografar.
@@ -1816,6 +1854,342 @@ export async function fetchStockPaginatedFromSupabase(
     pageSize,
     hasMore,
   };
+}
+
+const ON_DEMAND_PRODUCT_COLUMNS =
+  'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em';
+
+/**
+ * Busca apenas os produtos específicos por ID (usado sob demanda pela aba Validade).
+ */
+export async function fetchProductsByIdsFromSupabase(
+  lojaId: string,
+  ids: string[],
+  signal?: AbortSignal
+): Promise<Product[]> {
+  const cleanLojaId = lojaId ? sanitizeIdentifier(lojaId, 64) : '';
+  const uniqueIds = Array.from(new Set(ids.map(id => sanitizeIdentifier(id, 64)).filter(Boolean)));
+  if (!cleanLojaId || uniqueIds.length === 0) return [];
+
+  if (!client || !isSupabaseConfigured()) {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(`superpwa_products_${cleanLojaId}`) || localStorage.getItem('superpwa_products_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const wanted = new Set(uniqueIds);
+            return parsed.filter((p: { id?: string; loja_id?: string }) => p.loja_id === cleanLojaId && p.id && wanted.has(p.id));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return [];
+  }
+
+  const results: Product[] = [];
+  const chunkSize = 100;
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    signal?.throwIfAborted();
+    const chunk = uniqueIds.slice(i, i + chunkSize);
+    let q = client
+      .from('produtos')
+      .select(ON_DEMAND_PRODUCT_COLUMNS)
+      .eq('loja_id', cleanLojaId)
+      .in('id', chunk);
+    if (signal) q = q.abortSignal(signal);
+    const { data, error } = await q;
+    signal?.throwIfAborted();
+    if (error) throw new Error(`Falha ao consultar produtos por ID: ${error.message}`);
+    for (const row of (data || []) as Record<string, unknown>[]) {
+      results.push(mapProductRow(row, cleanLojaId));
+    }
+  }
+  return results;
+}
+
+/**
+ * Busca pontual e rápida de produto por código de barras (via ean_hash indexado) ou texto.
+ */
+export async function findProductByCodeFromSupabase(
+  lojaId: string,
+  code: string,
+  signal?: AbortSignal
+): Promise<Product | null> {
+  const cleanLojaId = lojaId ? sanitizeIdentifier(lojaId, 64) : '';
+  const rawTerm = code.trim();
+  if (!cleanLojaId || !rawTerm) return null;
+
+  const cleanCode = sanitizeBarcode(rawTerm, 32);
+
+  if (!client || !isSupabaseConfigured()) {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(`superpwa_products_${cleanLojaId}`) || localStorage.getItem('superpwa_products_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as Product[];
+          if (Array.isArray(parsed)) {
+            const lower = rawTerm.toLowerCase();
+            return parsed.find(p =>
+              p.loja_id === cleanLojaId &&
+              (p.ean === cleanCode || p.secondaryEan === cleanCode || p.reducedCode?.toLowerCase() === lower || p.name?.toLowerCase().includes(lower))
+            ) || null;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+
+  // 1. Lookup O(1) via ean_hash indexado
+  if (cleanCode) {
+    const hash = await hashEan(cleanCode);
+    if (hash) {
+      signal?.throwIfAborted();
+      let q = client
+        .from('produtos')
+        .select(ON_DEMAND_PRODUCT_COLUMNS)
+        .eq('loja_id', cleanLojaId)
+        .eq('ean_hash', hash)
+        .limit(1);
+      if (signal) q = q.abortSignal(signal);
+      const { data, error } = await q.maybeSingle();
+      signal?.throwIfAborted();
+      if (!error && data) {
+        return mapProductRow(data as Record<string, unknown>, cleanLojaId);
+      }
+    }
+  }
+
+  // 2. Fallback para 2º EAN, PLU ou trecho de nome via paginação interrompível
+  const res = await fetchStockPaginatedFromSupabase({
+    lojaId: cleanLojaId,
+    page: 0,
+    pageSize: 1,
+    searchTerm: rawTerm,
+    signal,
+  });
+  return res.items[0] || null;
+}
+
+export interface DashboardStockSummary {
+  totalProductsCount: number;
+  ruptureCount: number;
+  zeroStockCount: number;
+  ruptureSample: Product[];
+  expiredSample: Product[];
+  sectorCounts: Record<string, number>;
+}
+
+/**
+ * Carregamento leve de métricas e amostras críticas para o Início, Barra Inferior e Auditoria
+ * sem baixar nem decifrar o catálogo inteiro após o login.
+ */
+export async function fetchDashboardStockSummaryFromSupabase(
+  lojaId: string,
+  options?: { supplierCode?: string; signal?: AbortSignal }
+): Promise<DashboardStockSummary> {
+  const cleanLojaId = lojaId ? sanitizeIdentifier(lojaId, 64) : '';
+  const empty: DashboardStockSummary = {
+    totalProductsCount: 0,
+    ruptureCount: 0,
+    zeroStockCount: 0,
+    ruptureSample: [],
+    expiredSample: [],
+    sectorCounts: {},
+  };
+  if (!cleanLojaId || !client || !isSupabaseConfigured()) return empty;
+
+  const signal = options?.signal;
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+  let totalReq = client.from('produtos').select('id', { count: 'exact', head: true }).eq('loja_id', cleanLojaId);
+  let ruptureReq = client
+    .from('produtos')
+    .select(ON_DEMAND_PRODUCT_COLUMNS, { count: 'exact' })
+    .eq('loja_id', cleanLojaId)
+    .lte('quantidade', 10)
+    .order('quantidade', { ascending: true })
+    .range(0, 29);
+  let zeroReq = client.from('produtos').select('id', { count: 'exact', head: true }).eq('loja_id', cleanLojaId).lte('quantidade', 0);
+  let expiredReq = client
+    .from('produtos')
+    .select(ON_DEMAND_PRODUCT_COLUMNS)
+    .eq('loja_id', cleanLojaId)
+    .neq('data_vencimento', '')
+    .lte('data_vencimento', todayStr)
+    .order('data_vencimento', { ascending: true })
+    .range(0, 29);
+
+  if (signal) {
+    totalReq = totalReq.abortSignal(signal);
+    ruptureReq = ruptureReq.abortSignal(signal);
+    zeroReq = zeroReq.abortSignal(signal);
+    expiredReq = expiredReq.abortSignal(signal);
+  }
+
+  const [totalRes, ruptureRes, zeroRes, expiredRes, sectorCounts] = await Promise.all([
+    totalReq,
+    ruptureReq,
+    zeroReq,
+    expiredReq,
+    fetchSectorCountsFromSupabase(cleanLojaId, signal),
+  ]);
+
+  const supplierCode = options?.supplierCode?.trim();
+  const filterSupplier = (items: Product[]) =>
+    supplierCode ? items.filter(p => p.supplierCode?.trim() === supplierCode) : items;
+
+  const ruptureSample = filterSupplier(
+    ((ruptureRes.data || []) as Record<string, unknown>[]).map(r => mapProductRow(r, cleanLojaId))
+  );
+  const expiredSample = filterSupplier(
+    ((expiredRes.data || []) as Record<string, unknown>[]).map(r => mapProductRow(r, cleanLojaId))
+  );
+
+  return {
+    totalProductsCount: typeof totalRes.count === 'number' ? totalRes.count : 0,
+    ruptureCount: supplierCode ? ruptureSample.length : (typeof ruptureRes.count === 'number' ? ruptureRes.count : ruptureSample.length),
+    zeroStockCount: supplierCode ? ruptureSample.filter(p => p.stock <= 0).length : (typeof zeroRes.count === 'number' ? zeroRes.count : 0),
+    ruptureSample,
+    expiredSample,
+    sectorCounts,
+  };
+}
+
+/**
+ * Contagem leve de produtos por setor (lê apenas a coluna `setor`, sem decifrar nomes/EANs).
+ */
+export async function fetchSectorCountsFromSupabase(
+  lojaId: string,
+  signal?: AbortSignal
+): Promise<Record<string, number>> {
+  const cleanLojaId = lojaId ? sanitizeIdentifier(lojaId, 64) : '';
+  const counts: Record<string, number> = {};
+  if (!cleanLojaId || !client || !isSupabaseConfigured()) return counts;
+
+  const pageSize = 1000;
+  for (let from = 0; ; from += pageSize) {
+    signal?.throwIfAborted();
+    let q = client
+      .from('produtos')
+      .select('setor')
+      .eq('loja_id', cleanLojaId)
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (signal) q = q.abortSignal(signal);
+    const { data, error } = await q;
+    signal?.throwIfAborted();
+    if (error || !data) break;
+    for (const row of data as Array<{ setor?: string | null }>) {
+      const key = String(row.setor || 'MERCEARIA').trim().toUpperCase();
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    if (data.length < pageSize) break;
+  }
+  return counts;
+}
+
+/**
+ * Carrega sob demanda apenas os produtos de um setor específico (Auditoria / Painel de Validade).
+ */
+export async function fetchProductsBySectorFromSupabase(
+  lojaId: string,
+  sector?: string,
+  signal?: AbortSignal
+): Promise<Product[]> {
+  const cleanLojaId = lojaId ? sanitizeIdentifier(lojaId, 64) : '';
+  if (!cleanLojaId) return [];
+
+  if (!client || !isSupabaseConfigured()) {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(`superpwa_products_${cleanLojaId}`) || localStorage.getItem('superpwa_products_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as Product[];
+          if (Array.isArray(parsed)) {
+            return parsed.filter(p => p.loja_id === cleanLojaId && (!sector || p.category?.toUpperCase() === sector.toUpperCase()));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return [];
+  }
+
+  const mapped: Product[] = [];
+  const pageSize = 500;
+  const cleanSector = sector?.trim().toUpperCase();
+  for (let from = 0; ; from += pageSize) {
+    signal?.throwIfAborted();
+    let q = client
+      .from('produtos')
+      .select(ON_DEMAND_PRODUCT_COLUMNS)
+      .eq('loja_id', cleanLojaId)
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (cleanSector && cleanSector !== 'TODOS' && cleanSector !== 'ALL') {
+      q = q.ilike('setor', cleanSector);
+    }
+    if (signal) q = q.abortSignal(signal);
+    const { data, error } = await q;
+    signal?.throwIfAborted();
+    if (error) throw new Error(`Falha ao carregar produtos do setor: ${error.message}`);
+    const rows = (data || []) as Record<string, unknown>[];
+    for (const row of rows) {
+      mapped.push(mapProductRow(row, cleanLojaId));
+    }
+    if (rows.length < pageSize) break;
+    if (typeof window !== 'undefined') {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    }
+  }
+  return mapped;
+}
+
+/**
+ * Carrega sob demanda apenas produtos em ruptura (quantidade <= 10) para a sub-aba Rupturas.
+ */
+export async function fetchRuptureProductsFromSupabase(
+  lojaId: string,
+  signal?: AbortSignal
+): Promise<Product[]> {
+  const cleanLojaId = lojaId ? sanitizeIdentifier(lojaId, 64) : '';
+  if (!cleanLojaId) return [];
+
+  if (!client || !isSupabaseConfigured()) {
+    return [];
+  }
+
+  const mapped: Product[] = [];
+  const pageSize = 500;
+  for (let from = 0; ; from += pageSize) {
+    signal?.throwIfAborted();
+    let q = client
+      .from('produtos')
+      .select(ON_DEMAND_PRODUCT_COLUMNS)
+      .eq('loja_id', cleanLojaId)
+      .lte('quantidade', 10)
+      .order('quantidade', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (signal) q = q.abortSignal(signal);
+    const { data, error } = await q;
+    signal?.throwIfAborted();
+    if (error) throw new Error(`Falha ao consultar rupturas: ${error.message}`);
+    const rows = (data || []) as Record<string, unknown>[];
+    for (const row of rows) {
+      mapped.push(mapProductRow(row, cleanLojaId));
+    }
+    if (rows.length < pageSize) break;
+  }
+  return mapped;
 }
 
 /**

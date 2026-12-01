@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   Barcode,
@@ -21,7 +21,7 @@ import { sanitizeBarcode, sanitizeIdentifier, sanitizeText, validateEnum, valida
  * Cada avaria registrada dá baixa no estoque e fica no histórico da loja.
  */
 export const EstoqueAvariasTab: React.FC = () => {
-  const { products, avarias, addAvaria, openScanner, operator, darkMode } = useApp();
+  const { products, avarias, addAvaria, openScanner, operator, darkMode, lookupProductByCode } = useApp();
 
   const [codigoBarras, setCodigoBarras] = useState('');
   const [produtoNome, setProdutoNome] = useState('');
@@ -32,6 +32,7 @@ export const EstoqueAvariasTab: React.FC = () => {
   const [erro, setErro] = useState('');
   const [sucesso, setSucesso] = useState('');
   const [enviando, setEnviando] = useState(false);
+  const latestLookupSeq = useRef(0);
 
   // ---------------------------------------------------------------------
   // Identificação do produto a partir do código de barras
@@ -50,23 +51,35 @@ export const EstoqueAvariasTab: React.FC = () => {
     return match || null;
   };
 
-  const aoDigitarCodigo = (valor: string) => {
+  const aoDigitarCodigo = (valor: string, fromScanner = false) => {
     setCodigoBarras(valor);
     const match = buscarProduto(valor);
     if (match) {
       setProdutoNome(match.name);
       setCodigoReduzido(match.reducedCode || '');
-    } else if (valor.replace(/[^0-9A-Za-z]/g, '').trim().length >= 8) {
-      // Código válido porém desconhecido: mantém o nome preenchido manualmente
-      if (!produtoNome || produtoNome.startsWith('Produto EAN')) {
-        setProdutoNome(`Produto EAN ${valor.trim()}`);
-      }
+      return;
+    }
+
+    const limpo = valor.replace(/[^0-9A-Za-z]/g, '').trim();
+    if (limpo.length >= 8 || (fromScanner && limpo.length >= 3)) {
+      const seq = ++latestLookupSeq.current;
+      void lookupProductByCode(valor).then(found => {
+        if (seq !== latestLookupSeq.current) return;
+        if (found) {
+          setProdutoNome(found.name);
+          setCodigoReduzido(found.reducedCode || '');
+        } else {
+          setProdutoNome(prev =>
+            !prev || prev.startsWith('Produto EAN') ? `Produto EAN ${valor.trim()}` : prev
+          );
+        }
+      });
     }
   };
 
   const biparCodigo = () => {
     openScanner((codigo) => {
-      aoDigitarCodigo(codigo);
+      aoDigitarCodigo(codigo, true);
     });
   };
 

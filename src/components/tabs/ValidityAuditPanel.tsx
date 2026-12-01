@@ -12,11 +12,12 @@ const primary = 'inline-flex items-center justify-center gap-2 rounded-xl bg-eme
 const secondary = 'inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200';
 
 export function ValidityAuditPanel({ auditKey, hasHostedAudit }: { auditKey: string; hasHostedAudit: boolean }) {
-  const { products, currentUser, operator, openScanner, setActiveTab, isScannerOpen } = useApp();
+  const { products, currentUser, operator, openScanner, setActiveTab, isScannerOpen, dashboardSummary, loadProductsForSector } = useApp();
   const store = currentUser?.loja_id || '';
   const input = useRef<HTMLInputElement>(null);
   const savingRef = useRef(false);
   const [selectedSector, setSelectedSector] = useState('');
+  const [loadingSector, setLoadingSector] = useState(false);
   const [restored] = useState(() => {
     const entry = readAuditParticipation(auditKey);
     return entry?.type === 'VALIDADE' && entry.store === store ? entry : null;
@@ -32,10 +33,17 @@ export function ValidityAuditPanel({ auditKey, hasHostedAudit }: { auditKey: str
   const [list, setList] = useState<'pending' | 'confirmed'>('pending');
   const [visibleCount, setVisibleCount] = useState(30);
   const sectorProductCounts = new Map<string, number>();
+  for (const [sec, count] of Object.entries(dashboardSummary.sectorCounts)) {
+    if (count > 0) sectorProductCounts.set(sec.trim().toUpperCase(), count);
+  }
+  const localSectorCounts = new Map<string, number>();
   for (const item of products) {
     if (item.loja_id !== store) continue;
-    const sector = item.category?.trim().toUpperCase();
-    if (sector) sectorProductCounts.set(sector, (sectorProductCounts.get(sector) ?? 0) + 1);
+    const sec = item.category?.trim().toUpperCase();
+    if (sec) localSectorCounts.set(sec, (localSectorCounts.get(sec) ?? 0) + 1);
+  }
+  for (const [sec, count] of localSectorCounts.entries()) {
+    sectorProductCounts.set(sec, Math.max(sectorProductCounts.get(sec) ?? 0, count));
   }
   const restriction = operator.setor_restrito?.trim().toUpperCase();
   const canUseAllSectors = ['gerente', 'adm', 'saas_admin'].includes(operator.role || '') ||
@@ -89,6 +97,14 @@ export function ValidityAuditPanel({ auditKey, hasHostedAudit }: { auditKey: str
   useEffect(() => {
     if (activeSector && !product && !isScannerOpen) input.current?.focus();
   }, [activeSector, product, isScannerOpen]);
+
+  // Garante que os produtos do setor estejam hidratados caso uma auditoria de validade seja restaurada após reload
+  useEffect(() => {
+    if (!activeSector || !store) return;
+    void loadProductsForSector(activeSector).catch(err =>
+      console.warn('Falha ao carregar setor da auditoria de validade:', err)
+    );
+  }, [activeSector, store, loadProductsForSector]);
 
   useEffect(() => {
     if (!product) return;
@@ -277,14 +293,23 @@ export function ValidityAuditPanel({ auditKey, hasHostedAudit }: { auditKey: str
                 'O setor precisa ter produtos cadastrados para iniciar a auditoria.'}
             </p>
           </div>
-          <button type="button" disabled={!store || !sectorCount} onClick={() => {
-            setQuery('');
-            setSelectionLimit(30);
-            setSelectedIds(new Set());
-            setSelectionSector(sector);
+          <button type="button" disabled={!store || !sectorCount || loadingSector} onClick={async () => {
+            setError('');
+            setLoadingSector(true);
+            try {
+              await loadProductsForSector(sector);
+              setQuery('');
+              setSelectionLimit(30);
+              setSelectedIds(new Set());
+              setSelectionSector(sector);
+            } catch {
+              setError('Não foi possível carregar os produtos do setor. Verifique sua conexão.');
+            } finally {
+              setLoadingSector(false);
+            }
           }}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-amber-500 px-6 py-3 text-xs font-black text-slate-950 shadow-lg shadow-amber-500/25 transition hover:bg-amber-600 disabled:opacity-50">
-            <Play className="h-4 w-4" /> Iniciar Auditoria de Validade
+            <Play className="h-4 w-4" /> {loadingSector ? 'Carregando setor...' : 'Iniciar Auditoria de Validade'}
           </button>
         </div>
       </section>

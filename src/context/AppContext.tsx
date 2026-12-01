@@ -31,7 +31,6 @@ import { authenticateWithPasskey } from '../services/passkeyService';
 import { useOnlineStatus } from '../pwa/useOnlineStatus';
 import { useBackgroundSync } from '../pwa/useBackgroundSync';
 import { triggerScanBeep } from '../utils/haptics';
-import { catalogCacheScope, persistCatalogChanges, readCatalogCache } from '../utils/catalogCache';
 import { invalidateStockCache } from '../utils/encryptedCache';
 import {
   censorProfanity,
@@ -45,6 +44,11 @@ import {
   isSupabaseConfigured, 
   syncOfflineQueueToSupabase, 
   fetchProductsFromSupabase, 
+  fetchProductsByIdsFromSupabase,
+  findProductByCodeFromSupabase,
+  fetchDashboardStockSummaryFromSupabase,
+  fetchProductsBySectorFromSupabase,
+  type DashboardStockSummary,
   subscribeToProductsRealtime,
   mapProductRow,
   fetchStoresFromDatabase,
@@ -179,10 +183,17 @@ interface AppContextType {
   sendChatMessage: (msg: { canal_tipo: 'grupo' | 'direto_lider'; destinatario_id?: string; destinatario_nome?: string; conteudo: string; is_anonimo: boolean; }) => Promise<void>;
   unreadChatCount: number;
 
-  // Supabase Cloud Multi-Session Sync
+  // Supabase Cloud Multi-Session Sync & On-Demand Loading
   isSyncingWithDatabase: boolean;
   lastDatabaseSyncTime: string | null;
   refreshProductsFromDatabase: () => Promise<void>;
+  dashboardSummary: DashboardStockSummary;
+  isLoadingDashboardSummary: boolean;
+  refreshDashboardSummary: () => Promise<void>;
+  mergeProductsInMemory: (items: Product[]) => void;
+  hydrateProductsByIds: (ids: string[]) => Promise<Product[]>;
+  lookupProductByCode: (code: string) => Promise<Product | null>;
+  loadProductsForSector: (sector?: string) => Promise<Product[]>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -493,8 +504,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveStoredData(STORAGE_KEYS.AUTH_TOKEN, result.token);
       }
       // Isolamento estrito de estoque ao trocar de usuário/loja:
-      // limpa o estado e cache anterior antes de carregar o estoque da loja logada.
+      // limpa o estado anterior para evitar vazamento entre lojas antes do carregamento sob demanda.
       setProducts([]);
+      setDashboardSummary({
+        totalProductsCount: 0,
+        ruptureCount: 0,
+        zeroStockCount: 0,
+        ruptureSample: [],
+        expiredSample: [],
+        sectorCounts: {},
+      });
       saveStoredData(STORAGE_KEYS.PRODUCTS, []);
 
       setOperator(prev => ({
@@ -518,8 +537,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveTab('inicio');
       }
 
-      // A sincronização é iniciada pelo efeito de autenticação abaixo.
-      // Evita duas consultas integrais concorrentes ao estoque no login.
       return { success: true };
     }
     return { success: false, message: result.message || 'Falha na autenticação' };
@@ -637,7 +654,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [isAuthenticated, currentUser, operator.store, operator.loja_id]);
 
   const productSyncGeneration = useRef(0);
-  const catalogReconciliation = useRef<Map<string, Product | null> | null>(null);
 
   const logout = (force = false) => {
     if (isInventoryLocked && !force) return;
@@ -647,6 +663,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentUser(null);
     setIsAuthenticated(false);
     setProducts([]);
+    setDashboardSummary({
+      totalProductsCount: 0,
+      ruptureCount: 0,
+      zeroStockCount: 0,
+      ruptureSample: [],
+      expiredSample: [],
+      sectorCounts: {},
+    });
     setValidities([]);
     setAudits([]);
     setNotifications([]);
@@ -663,24 +687,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return loadStoredData<NotificationItem[]>(STORAGE_KEYS.NOTIFICATIONS, INITIAL_NOTIFICATIONS);
   });
 
-  const scopedCatalog = catalogCacheScope(isAuthenticated ? currentUser : null);
   const catalogReady = useRef('');
-  const lastCatalogWrite = useRef<{ scope: string; products: Product[] }>({ scope: '', products: [] });
-  const catalogWrites = useRef(Promise.resolve());
   useEffect(() => {
     if (!isSupabaseConfigured()) {
       saveStoredData(STORAGE_KEYS.PRODUCTS, products);
-      return;
     }
-    if (!scopedCatalog || catalogReady.current !== scopedCatalog) return;
-    const scopedProducts = products.filter(product => product.loja_id === currentUser?.loja_id);
-    catalogWrites.current = catalogWrites.current.then(async () => {
-      if (catalogReady.current !== scopedCatalog) return;
-      const last = lastCatalogWrite.current;
-      await persistCatalogChanges(scopedCatalog, last.scope === scopedCatalog ? last.products : [], scopedProducts);
-      lastCatalogWrite.current = { scope: scopedCatalog, products: scopedProducts };
-    }).catch(error => console.warn('Falha ao atualizar cache criptografado do catálogo:', error));
-  }, [products, scopedCatalog, currentUser?.loja_id]);
+  }, [products]);
 
   useEffect(() => {
     saveStoredData(STORAGE_KEYS.VALIDITIES, validities);
@@ -694,9 +706,109 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveStoredData(STORAGE_KEYS.NOTIFICATIONS, notifications);
   }, [notifications]);
 
-  // Supabase Cloud Multi-Session Sync
+  // Supabase Cloud Multi-Session Sync & Lightweight Dashboard Summary
   const [isSyncingWithDatabase, setIsSyncingWithDatabase] = useState(false);
   const [lastDatabaseSyncTime, setLastDatabaseSyncTime] = useState<string | null>(null);
+  const [isLoadingDashboardSummary, setIsLoadingDashboardSummary] = useState(false);
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardStockSummary>({
+    totalProductsCount: 0,
+    ruptureCount: 0,
+    zeroStockCount: 0,
+    ruptureSample: [],
+    expiredSample: [],
+    sectorCounts: {},
+  });
+
+  const mergeProductsInMemory = useCallback((items: Product[]) => {
+    if (!items || items.length === 0) return;
+    setProducts(prev => {
+      const map = new Map(prev.map(p => [p.id, p]));
+      let changed = false;
+      for (const item of items) {
+        const existing = map.get(item.id);
+        if (!existing || existing.stock !== item.stock || existing.name !== item.name || existing.isLockedForEdit !== item.isLockedForEdit || existing.rebaixaStatus !== item.rebaixaStatus || existing.category !== item.category) {
+          map.set(item.id, item);
+          changed = true;
+        }
+      }
+      return changed ? Array.from(map.values()) : prev;
+    });
+  }, []);
+
+  const refreshDashboardSummary = useCallback(async () => {
+    const lojaId = currentUser?.loja_id || operator.loja_id;
+    const supplierCode = currentUser?.cargo === 'promotor' ? currentUser.codigo_fornecedor?.trim() : undefined;
+    if (!lojaId) return;
+
+    if (!isSupabaseConfigured()) {
+      const localScoped = loadStoredData<Product[]>(`superpwa_products_${lojaId}`, []);
+      const visible = supplierCode ? localScoped.filter(p => p.supplierCode?.trim() === supplierCode) : localScoped;
+      setProducts(visible);
+      const today = new Date().toISOString().slice(0, 10);
+      const sectorCounts: Record<string, number> = {};
+      for (const p of visible) {
+        const sec = (p.category || 'MERCEARIA').toUpperCase();
+        sectorCounts[sec] = (sectorCounts[sec] || 0) + 1;
+      }
+      setDashboardSummary({
+        totalProductsCount: visible.length,
+        ruptureCount: visible.filter(p => p.stock <= p.minStock).length,
+        zeroStockCount: visible.filter(p => p.stock <= 0).length,
+        ruptureSample: visible.filter(p => p.stock <= p.minStock).slice(0, 30),
+        expiredSample: visible.filter(p => p.data_vencimento && p.data_vencimento.slice(0, 10) <= today).slice(0, 30),
+        sectorCounts,
+      });
+      return;
+    }
+
+    if (!browserOnline) return;
+    setIsLoadingDashboardSummary(true);
+    try {
+      const summary = await fetchDashboardStockSummaryFromSupabase(lojaId, { supplierCode });
+      setDashboardSummary(summary);
+      mergeProductsInMemory([...summary.ruptureSample, ...summary.expiredSample]);
+      setLastDatabaseSyncTime(new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    } catch (err) {
+      console.warn('Erro ao carregar resumo leve do estoque:', err);
+    } finally {
+      setIsLoadingDashboardSummary(false);
+    }
+  }, [browserOnline, currentUser?.loja_id, currentUser?.cargo, currentUser?.codigo_fornecedor, operator.loja_id, mergeProductsInMemory]);
+
+  const hydrateProductsByIds = useCallback(async (ids: string[]): Promise<Product[]> => {
+    const lojaId = currentUser?.loja_id || operator.loja_id;
+    if (!lojaId || ids.length === 0) return [];
+    const fetched = await fetchProductsByIdsFromSupabase(lojaId, ids);
+    mergeProductsInMemory(fetched);
+    return fetched;
+  }, [currentUser?.loja_id, operator.loja_id, mergeProductsInMemory]);
+
+  const lookupProductByCode = useCallback(async (code: string): Promise<Product | null> => {
+    const lojaId = currentUser?.loja_id || operator.loja_id;
+    const raw = code.trim();
+    if (!lojaId || !raw) return null;
+    const clean = raw.replace(/[^0-9A-Za-z]/g, '');
+    const inMemory = products.find(p =>
+      p.loja_id === lojaId &&
+      (p.ean === clean || p.secondaryEan === clean || p.reducedCode?.toLowerCase() === raw.toLowerCase())
+    );
+    if (inMemory) return inMemory;
+    const remote = await findProductByCodeFromSupabase(lojaId, raw);
+    if (remote) {
+      mergeProductsInMemory([remote]);
+    }
+    return remote;
+  }, [currentUser?.loja_id, operator.loja_id, products, mergeProductsInMemory]);
+
+  const loadProductsForSector = useCallback(async (sector?: string): Promise<Product[]> => {
+    const lojaId = currentUser?.loja_id || operator.loja_id;
+    if (!lojaId) return [];
+    const items = await fetchProductsBySectorFromSupabase(lojaId, sector);
+    const supplierCode = currentUser?.cargo === 'promotor' ? currentUser.codigo_fornecedor?.trim() : undefined;
+    const visible = supplierCode ? items.filter(p => p.supplierCode?.trim() === supplierCode) : items;
+    mergeProductsInMemory(visible);
+    return visible;
+  }, [currentUser?.loja_id, currentUser?.cargo, currentUser?.codigo_fornecedor, operator.loja_id, mergeProductsInMemory]);
 
   const refreshProductsFromDatabase = useCallback(async () => {
     const generation = ++productSyncGeneration.current;
@@ -715,33 +827,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     setIsSyncingWithDatabase(true);
-    const reconciliation = new Map<string, Product | null>();
-    catalogReconciliation.current = reconciliation;
     try {
       const dbProducts = browserOnline ? await fetchProductsFromSupabase(lojaId) : null;
-      if (generation !== productSyncGeneration.current) return;
-      const scope = catalogCacheScope(currentUser);
-      const cached = dbProducts === null && scope
-        ? await readCatalogCache(scope).catch(() => null)
-        : null;
-      if (generation !== productSyncGeneration.current || (!dbProducts && !cached)) return;
-      const base = dbProducts ?? cached!;
-      const available = reconciliation.size ? [...reconciliation.values()].filter((p): p is Product => p !== null)
-        .concat(base.filter(product => !reconciliation.has(product.id))) : base;
+      if (generation !== productSyncGeneration.current || !dbProducts) return;
       const visibleProducts = currentUser?.cargo === 'promotor'
-        ? available.filter(p => Boolean(supplierCode) && p.supplierCode?.trim() === supplierCode)
-        : available;
-      if (dbProducts !== null) {
-        catalogReady.current = scope;
-        saveStoredData(STORAGE_KEYS.PRODUCTS, []);
-        localStorage.removeItem(`superpwa_products_${lojaId}`);
-        setLastDatabaseSyncTime(new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-      }
+        ? dbProducts.filter(p => Boolean(supplierCode) && p.supplierCode?.trim() === supplierCode)
+        : dbProducts;
+      setLastDatabaseSyncTime(new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       setProducts(visibleProducts);
     } catch (err) {
       console.warn('Erro ao sincronizar produtos da nuvem:', err);
     } finally {
-      if (catalogReconciliation.current === reconciliation) catalogReconciliation.current = null;
       if (generation === productSyncGeneration.current) setIsSyncingWithDatabase(false);
     }
   }, [browserOnline, currentUser, operator.loja_id]);
@@ -768,20 +864,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [operator.loja_id, operator.role, operator.setor_restrito, currentUser?.loja_id, currentUser?.cargo, currentUser?.setor]);
 
-  // Consulta automática do estoque remoto e relatórios no carregamento
+  // No login carrega apenas o resumo leve e relatórios (zero descarga integral do catálogo)
   useEffect(() => {
     if (isAuthenticated) {
-      refreshProductsFromDatabase();
-      refreshAuditsFromDatabase();
+      void refreshDashboardSummary();
+      void refreshAuditsFromDatabase();
     }
-  }, [isAuthenticated, refreshProductsFromDatabase, refreshAuditsFromDatabase]);
+  }, [isAuthenticated, refreshDashboardSummary, refreshAuditsFromDatabase]);
 
   // Assinatura em Tempo Real (Realtime Channel) para multi-sessões isolada por loja
-  // Aplica apenas o delta da linha alterada da loja ativa, evitando recarregar a loja inteira.
+  // Atualiza apenas itens já carregados em memória e agenda atualização leve do resumo.
   useEffect(() => {
     if (!isAuthenticated || !isSupabaseConfigured()) return;
     const lojaId = currentUser?.loja_id || operator.loja_id || '';
     if (!lojaId) return;
+
+    let summaryTimer: number | null = null;
+    const scheduleSummaryRefresh = () => {
+      if (summaryTimer !== null) window.clearTimeout(summaryTimer);
+      summaryTimer = window.setTimeout(() => {
+        summaryTimer = null;
+        void refreshDashboardSummary();
+      }, 1500);
+    };
 
     const unsubscribe = subscribeToProductsRealtime(lojaId, (event) => {
       if (event.type === 'DELETE') {
@@ -790,16 +895,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const removedId = event.oldRow?.id ? String(event.oldRow.id) : '';
         if (!removedId) {
-          refreshProductsFromDatabase();
+          scheduleSummaryRefresh();
           return;
         }
-        catalogReconciliation.current?.set(removedId, null);
         setProducts(prev => prev.filter(p => p.id !== removedId));
+        scheduleSummaryRefresh();
         return;
       }
 
       if (!event.row || !event.row.id) {
-        refreshProductsFromDatabase();
+        scheduleSummaryRefresh();
         return;
       }
 
@@ -809,26 +914,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const mapped = mapProductRow(event.row, lojaId);
       if (currentUser?.cargo === 'promotor' && (!currentUser.codigo_fornecedor || mapped.supplierCode?.trim() !== currentUser.codigo_fornecedor.trim())) {
-        catalogReconciliation.current?.set(mapped.id, null);
         setProducts(prev => prev.filter(p => p.id !== mapped.id));
+        scheduleSummaryRefresh();
         return;
       }
-      catalogReconciliation.current?.set(mapped.id, mapped);
       setProducts(prev => {
         const index = prev.findIndex(p => p.id === mapped.id);
-        const next = index >= 0
-          ? prev.map((p, i) => (i === index ? mapped : p))
-          : [mapped, ...prev];
-        return next;
+        if (index >= 0) {
+          return prev.map((p, i) => (i === index ? mapped : p));
+        }
+        return event.type === 'INSERT' ? [mapped, ...prev] : prev;
       });
+      scheduleSummaryRefresh();
     }, () => {
       invalidateStockCache(lojaId);
-      void refreshProductsFromDatabase();
+      scheduleSummaryRefresh();
     });
     return () => {
+      if (summaryTimer !== null) window.clearTimeout(summaryTimer);
       unsubscribe();
     };
-  }, [isAuthenticated, refreshProductsFromDatabase, operator.loja_id, currentUser?.loja_id, currentUser?.cargo, currentUser?.codigo_fornecedor]);
+  }, [isAuthenticated, refreshDashboardSummary, operator.loja_id, currentUser?.loja_id, currentUser?.cargo, currentUser?.codigo_fornecedor]);
 
   const queueSyncInProgress = useRef(false);
   const syncOfflineQueue = useCallback(async () => {
@@ -1579,6 +1685,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isSyncingWithDatabase,
         lastDatabaseSyncTime,
         refreshProductsFromDatabase,
+        dashboardSummary,
+        isLoadingDashboardSummary,
+        refreshDashboardSummary,
+        mergeProductsInMemory,
+        hydrateProductsByIds,
+        lookupProductByCode,
+        loadProductsForSector,
       }}
     >
       {children}

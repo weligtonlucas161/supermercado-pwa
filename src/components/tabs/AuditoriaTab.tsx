@@ -108,7 +108,10 @@ export const AuditoriaTab: React.FC = () => {
     storeColor,
     isInventoryLocked,
     setIsInventoryLocked,
+    dashboardSummary,
+    loadProductsForSector,
   } = useApp();
+  const [isLoadingSectorProducts, setIsLoadingSectorProducts] = useState(false);
 
   // Interface Ativa das 4 requeridas
   const [activeInterface, setActiveInterface] = useState<AuditoriaInterface>('presenca');
@@ -300,10 +303,18 @@ export const AuditoriaTab: React.FC = () => {
     confirmadosRef.current = confirmados;
   }, [confirmados]);
 
-  // Produtos cadastrados no setor selecionado antes de iniciar
-  const productsInSelectedSetor = products.filter(
-    p => p.category?.toUpperCase() === selectedSetor.toUpperCase()
+  const getSectorProductCount = useCallback(
+    (setor: string) => {
+      const upper = setor.toUpperCase();
+      const summaryCount = dashboardSummary.sectorCounts[upper] ?? 0;
+      const localCount = products.filter(p => p.category?.toUpperCase() === upper).length;
+      return Math.max(summaryCount, localCount);
+    },
+    [dashboardSummary.sectorCounts, products]
   );
+
+  // Produtos cadastrados no setor selecionado (contagem leve do banco ou em memória)
+  const selectedSetorCount = getSectorProductCount(selectedSetor);
 
   // Produtos em ruptura no setor da sessão ativa (estoque <= mínimo ou zerado)
   const activeSessionRupturas = products.filter(
@@ -973,7 +984,8 @@ export const AuditoriaTab: React.FC = () => {
   // =========================================================================
   // AÇÕES DA AUDITORIA (PRESENÇA E INVENTÁRIO CEGO) COM TEMPO REAL
   // =========================================================================
-  const handleStartAuditSession = (tipo: 'PRESENCA' | 'INVENTARIO' = 'PRESENCA') => {
+  const handleStartAuditSession = async (tipo: 'PRESENCA' | 'INVENTARIO' = 'PRESENCA') => {
+    if (isLoadingSectorProducts) return;
     if (readAuditParticipation(auditKey) || activeRemoteSessions.some(session => session.iniciada_por_matricula === myMatricula)) {
       setLastBipFeedback({ type: 'warning', message: 'Retome e finalize sua auditoria ativa antes de iniciar outra.' });
       return;
@@ -991,9 +1003,18 @@ export const AuditoriaTab: React.FC = () => {
       }
     }
 
-    const sectorProducts = products.filter(
-      p => p.category?.toUpperCase() === selectedSetor.toUpperCase()
-    );
+    setIsLoadingSectorProducts(true);
+    let sectorProducts: Product[] = [];
+    try {
+      const fetched = await loadProductsForSector(selectedSetor);
+      sectorProducts = fetched.length > 0
+        ? fetched
+        : products.filter(p => p.category?.toUpperCase() === selectedSetor.toUpperCase());
+    } catch {
+      sectorProducts = products.filter(p => p.category?.toUpperCase() === selectedSetor.toUpperCase());
+    } finally {
+      setIsLoadingSectorProducts(false);
+    }
 
     if (sectorProducts.length === 0) {
       setLastBipFeedback({
@@ -1086,7 +1107,15 @@ export const AuditoriaTab: React.FC = () => {
         return;
       }
     }
-    const catalog = products.filter(p => p.category?.toUpperCase() === sess.setor.toUpperCase());
+    let loadedSector: Product[] = [];
+    try {
+      loadedSector = await loadProductsForSector(sess.setor);
+    } catch {
+      loadedSector = [];
+    }
+    const catalog = loadedSector.length > 0
+      ? loadedSector
+      : products.filter(p => p.category?.toUpperCase() === sess.setor.toUpperCase());
     const byCode = new Map(catalog.map(item => [item.ean, item]));
     const sectorProducts = snapshot?.pendingList ? snapshot.pendingList.map(item => ({
       ...byCode.get(item.ean),
@@ -1931,14 +1960,14 @@ export const AuditoriaTab: React.FC = () => {
                     1. Selecione o Setor para Auditar:
                   </label>
                   <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-                    Setor Escolhido: {selectedSetor} ({productsInSelectedSetor.length} produtos cadastrados)
+                    Setor Escolhido: {selectedSetor} ({selectedSetorCount} produtos cadastrados)
                   </span>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
                   {SETORES_DISPONIVEIS.map((setor) => {
                     const isSelected = selectedSetor === setor;
-                    const countInSetor = products.filter(p => p.category?.toUpperCase() === setor.toUpperCase()).length;
+                    const countInSetor = getSectorProductCount(setor);
                     return (
                       <button
                         key={setor}
@@ -1968,17 +1997,18 @@ export const AuditoriaTab: React.FC = () => {
                     Regra de Auditoria de Presença:
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Ao iniciar, os <strong>{productsInSelectedSetor.length}</strong> produtos do setor <strong>{selectedSetor}</strong> entram em <strong>Pendentes</strong>. A confirmação é feita exclusivamente por bipagem via câmera; quando o anfitrião encerrar, todos os participantes fecham automaticamente.
+                    Ao iniciar, os <strong>{selectedSetorCount}</strong> produtos do setor <strong>{selectedSetor}</strong> entram em <strong>Pendentes</strong>. A confirmação é feita exclusivamente por bipagem via câmera; quando o anfitrião encerrar, todos os participantes fecham automaticamente.
                   </p>
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => handleStartAuditSession('PRESENCA')}
-                  className="px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-black shadow-lg shadow-emerald-600/25 transition flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                  disabled={isLoadingSectorProducts}
+                  onClick={() => void handleStartAuditSession('PRESENCA')}
+                  className="px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-60 text-white text-xs font-black shadow-lg shadow-emerald-600/25 transition flex items-center justify-center gap-2 shrink-0 cursor-pointer"
                 >
                   <Play className="w-4 h-4" />
-                  <span>Iniciar Auditoria de Presença</span>
+                  <span>{isLoadingSectorProducts ? 'Carregando setor...' : 'Iniciar Auditoria de Presença'}</span>
                 </button>
               </div>
 
@@ -2089,14 +2119,14 @@ export const AuditoriaTab: React.FC = () => {
                   1. Selecione o Setor para Inventariar:
                 </label>
                 <span className="text-[11px] font-bold text-amber-600">
-                  Setor Escolhido: {selectedSetor} ({productsInSelectedSetor.length} produtos)
+                  Setor Escolhido: {selectedSetor} ({selectedSetorCount} produtos)
                 </span>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
                 {SETORES_DISPONIVEIS.map((setor) => {
                   const isSelected = selectedSetor === setor;
-                  const countInSetor = products.filter(p => p.category?.toUpperCase() === setor.toUpperCase()).length;
+                  const countInSetor = getSectorProductCount(setor);
                   return (
                     <button
                       key={setor}
@@ -2133,11 +2163,12 @@ export const AuditoriaTab: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => handleStartAuditSession('INVENTARIO')}
-                className="px-6 py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-slate-950 text-xs font-black shadow-lg shadow-amber-500/25 transition flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                disabled={isLoadingSectorProducts}
+                onClick={() => void handleStartAuditSession('INVENTARIO')}
+                className="px-6 py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 active:scale-95 disabled:opacity-60 text-slate-950 text-xs font-black shadow-lg shadow-amber-500/25 transition flex items-center justify-center gap-2 shrink-0 cursor-pointer"
               >
                 <Play className="w-4 h-4" />
-                <span>Iniciar Inventário Cego</span>
+                <span>{isLoadingSectorProducts ? 'Carregando setor...' : 'Iniciar Inventário Cego'}</span>
               </button>
             </div>
           </div>

@@ -42,7 +42,7 @@ const NavItem: React.FC<NavItemProps> = ({ tabId, icon, label, active, zoomed, o
 };
 
 export const BottomNav: React.FC = () => {
-  const { activeTab, setActiveTab, validities, products, isGerente, currentUser, storeColor, isInventoryLocked } = useApp();
+  const { activeTab, setActiveTab, validities, products, dashboardSummary, isGerente, currentUser, storeColor, isInventoryLocked } = useApp();
   const [touchedTab, setTouchedTab] = useState<TabId | null>(null);
 
   if (isInventoryLocked) {
@@ -56,7 +56,8 @@ export const BottomNav: React.FC = () => {
   }
 
   const urgentValiditiesCount = validities.filter(v => v.status === 'urgent').length;
-  const lowStockCount = products.filter(p => p.stock <= p.minStock).length;
+  const localLowStockCount = products.filter(p => p.stock <= p.minStock).length;
+  const lowStockCount = Math.max(dashboardSummary.ruptureCount, localLowStockCount);
   const hasStoreAccess = isGerente || currentUser?.cargo === 'gerente' || currentUser?.cargo === 'adm';
 
   const updateTouchedTabFromEvent = (e: React.TouchEvent<HTMLElement>) => {

@@ -20,7 +20,7 @@ import { triggerScanBeep } from '../../utils/haptics';
 import { useBarcodeDetector } from '../../hooks/useBarcodeDetector';
 
 export const BarcodeModal: React.FC = () => {
-  const { isScannerOpen, closeScanner, scannerCallback, scannerCameraOnly, products, setActiveTab } = useApp();
+  const { isScannerOpen, closeScanner, scannerCallback, scannerCameraOnly, products, setActiveTab, lookupProductByCode } = useApp();
   const [manualCode, setManualCode] = useState('');
   const [matchedProduct, setMatchedProduct] = useState<(typeof products)[0] | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
@@ -58,9 +58,15 @@ export const BarcodeModal: React.FC = () => {
       return;
     }
     setManualCode(code);
-    const found = products.find(p => p.ean.includes(code.trim()) || code.trim().includes(p.ean));
+    const trimmed = code.trim();
+    const found = products.find(p => p.ean.includes(trimmed) || trimmed.includes(p.ean) || p.secondaryEan === trimmed);
     setMatchedProduct(found || null);
     setScanNotice(`Código ${code} detectado (${format || 'EAN-13'})!`);
+    if (!found && trimmed) {
+      void lookupProductByCode(trimmed).then(remote => {
+        if (remote) setMatchedProduct(remote);
+      });
+    }
   };
 
   const handleCameraTapToFocus = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -94,17 +100,42 @@ export const BarcodeModal: React.FC = () => {
     }
   }, [isScannerOpen, startScanning, stopScanning]);
 
-  // Lookup as user types manually
+  // Lookup local instantâneo + consulta pontual no banco sob demanda
   useEffect(() => {
-    if (manualCode.trim().length >= 3) {
-      const found = products.find(
-        p => p.ean.includes(manualCode.trim()) || p.name.toLowerCase().includes(manualCode.toLowerCase())
-      );
-      setMatchedProduct(found || null);
-    } else {
+    const trimmed = manualCode.trim();
+    if (trimmed.length < 3) {
       setMatchedProduct(null);
+      return;
     }
-  }, [manualCode, products]);
+
+    const found = products.find(
+      p =>
+        p.ean.includes(trimmed) ||
+        p.secondaryEan === trimmed ||
+        p.name.toLowerCase().includes(trimmed.toLowerCase())
+    );
+    if (found) {
+      setMatchedProduct(found);
+      return;
+    }
+
+    setMatchedProduct(null);
+    if (trimmed.length < 4) return;
+
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void lookupProductByCode(trimmed).then(remote => {
+        if (!cancelled && remote) {
+          setMatchedProduct(remote);
+        }
+      });
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [manualCode, products, lookupProductByCode]);
 
   const handleConfirmSelection = (codeToConfirm: string) => {
     triggerScanBeep(true);

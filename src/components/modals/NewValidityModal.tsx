@@ -1,6 +1,6 @@
 import { ValidityModalFrame } from './ValidityModalFrame';
-import React, { useState } from 'react';
-import { Plus, Barcode } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Plus, Barcode, Search } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { UrgencyStatus } from '../../types';
 
@@ -10,12 +10,21 @@ interface NewValidityModalProps {
 }
 
 export const NewValidityModal: React.FC<NewValidityModalProps> = ({ isOpen, onClose }) => {
-  const { products, addValidity, openScanner } = useApp();
+  const { products, addValidity, openScanner, lookupProductByCode } = useApp();
 
   const [productId, setProductId] = useState(products[0]?.id || '');
+  const [lookupQuery, setLookupQuery] = useState('');
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupFeedback, setLookupFeedback] = useState<string | null>(null);
   const [batch, setBatch] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [quantity, setQuantity] = useState('10');
+
+  useEffect(() => {
+    if (!productId && products.length > 0) {
+      setProductId(products[0].id);
+    }
+  }, [products, productId]);
 
   if (!isOpen) return null;
 
@@ -44,19 +53,35 @@ export const NewValidityModal: React.FC<NewValidityModalProps> = ({ isOpen, onCl
     onClose();
   };
 
-  const handleScanForProduct = () => {
-    openScanner((scannedEan) => {
-      const found = products.find(p => p.ean === scannedEan);
+  const resolveAndSelectProduct = async (query: string) => {
+    const clean = query.trim();
+    if (!clean) return;
+    setLookupBusy(true);
+    setLookupFeedback(null);
+    try {
+      const found = await lookupProductByCode(clean);
       if (found) {
         setProductId(found.id);
+        setLookupFeedback(`Selecionado: ${found.name}`);
+      } else {
+        setLookupFeedback('Produto não encontrado no catálogo.');
       }
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  const handleScanForProduct = () => {
+    openScanner((scannedEan) => {
+      setLookupQuery(scannedEan);
+      void resolveAndSelectProduct(scannedEan);
     });
   };
 
   return (
     <ValidityModalFrame title="Lançar Novo Lote" description="Controle de validade por lote" onClose={onClose}>
         <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
-          {/* Select Product */}
+          {/* Busca pontual sob demanda por EAN / nome */}
           <div>
             <div className="flex justify-between items-center mb-1">
               <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
@@ -65,16 +90,48 @@ export const NewValidityModal: React.FC<NewValidityModalProps> = ({ isOpen, onCl
               <button
                 type="button"
                 onClick={handleScanForProduct}
-                className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1 hover:underline"
+                className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1 hover:underline cursor-pointer"
               >
                 <Barcode className="w-3 h-3" /> Bipar EAN
               </button>
             </div>
+            <div className="flex gap-1.5 mb-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Buscar EAN ou nome no catálogo..."
+                  value={lookupQuery}
+                  onChange={e => setLookupQuery(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void resolveAndSelectProduct(lookupQuery);
+                    }
+                  }}
+                  className="w-full pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={lookupBusy || !lookupQuery.trim()}
+                onClick={() => void resolveAndSelectProduct(lookupQuery)}
+                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {lookupBusy ? '...' : 'Buscar'}
+              </button>
+            </div>
+            {lookupFeedback && (
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium mb-1.5">
+                {lookupFeedback}
+              </p>
+            )}
             <select
               value={productId}
               onChange={e => setProductId(e.target.value)}
               className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500"
             >
+              {products.length === 0 && <option value="">Busque ou bipe um produto acima</option>}
               {products.map(p => (
                 <option key={p.id} value={p.id}>
                   {p.name} ({p.category})

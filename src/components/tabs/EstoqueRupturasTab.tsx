@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -9,12 +9,14 @@ import {
   Package,
   PackageCheck,
   PackageX,
+  RefreshCw,
   TrendingDown,
   Zap,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Product } from '../../types';
 import { triggerScanBeep } from '../../utils/haptics';
+import { fetchRuptureProductsFromSupabase } from '../../services/supabaseService';
 
 type Severidade = 'zerado' | 'critico' | 'atencao';
 
@@ -25,12 +27,62 @@ type Severidade = 'zerado' | 'critico' | 'atencao';
  * gôndola ou acabou?" — quem está zerado e quem está no limite de segurança.
  */
 export const EstoqueRupturasTab: React.FC = () => {
-  const { products, updateProductStock, addAvaria, operator, openScanner, darkMode } = useApp();
+  const {
+    products,
+    updateProductStock,
+    addAvaria,
+    operator,
+    currentUser,
+    openScanner,
+    darkMode,
+    effectiveOnline,
+    mergeProductsInMemory,
+  } = useApp();
 
   const [busca, setBusca] = useState('');
   const [setorFiltro, setSetorFiltro] = useState('all');
   const [ordenarPor, setOrdenarPor] = useState<'criticidade' | 'quantidade' | 'nome'>('criticidade');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isLoadingRuptures, setIsLoadingRuptures] = useState(false);
+  const [ruptureError, setRuptureError] = useState(false);
+
+  const activeLojaId = currentUser?.loja_id || operator.loja_id || '';
+  const supplierCodePromotor =
+    currentUser?.cargo?.toLowerCase() === 'promotor'
+      ? currentUser.codigo_fornecedor?.trim() || ''
+      : undefined;
+
+  const loadRuptures = useCallback(
+    (signal?: AbortSignal) => {
+      if (!activeLojaId || !effectiveOnline) return Promise.resolve();
+      setIsLoadingRuptures(true);
+      setRuptureError(false);
+      return fetchRuptureProductsFromSupabase(activeLojaId, signal)
+        .then(items => {
+          if (signal?.aborted) return;
+          const scoped = supplierCodePromotor !== undefined
+            ? items.filter(p => Boolean(supplierCodePromotor) && p.supplierCode?.trim() === supplierCodePromotor)
+            : items;
+          mergeProductsInMemory(scoped);
+        })
+        .catch(err => {
+          if (!signal?.aborted) {
+            console.warn('Erro ao carregar rupturas sob demanda:', err);
+            setRuptureError(true);
+          }
+        })
+        .finally(() => {
+          if (!signal?.aborted) setIsLoadingRuptures(false);
+        });
+    },
+    [activeLojaId, effectiveOnline, supplierCodePromotor, mergeProductsInMemory]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadRuptures(controller.signal);
+    return () => controller.abort();
+  }, [loadRuptures]);
 
   // ---------------------------------------------------------------------
   // Classificação por severidade
@@ -325,7 +377,26 @@ export const EstoqueRupturasTab: React.FC = () => {
 
       {/* ============================ LISTA ============================ */}
       <div className="space-y-2.5">
-        {rupturaProducts.length === 0 ? (
+        {ruptureError && (
+          <div role="alert" className="flex items-center justify-between gap-3 p-3.5 rounded-2xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-700">
+            <span className="font-semibold">Não foi possível atualizar a lista de rupturas.</span>
+            <button
+              type="button"
+              onClick={() => void loadRuptures()}
+              className="font-bold underline cursor-pointer shrink-0"
+            >
+              Tentar novamente
+            </button>
+          </div>
+        )}
+        {isLoadingRuptures && rupturaProducts.length === 0 ? (
+          <div className="text-center py-12 rounded-3xl border border-dashed border-orange-200 dark:border-orange-900/40 bg-orange-500/5 space-y-2">
+            <RefreshCw className="w-7 h-7 text-orange-500 animate-spin mx-auto" />
+            <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
+              Consultando itens em ruptura...
+            </p>
+          </div>
+        ) : rupturaProducts.length === 0 ? (
           <div className="text-center py-12 rounded-3xl border border-dashed border-orange-200 dark:border-orange-900/40 bg-orange-500/5">
             <Package className="w-8 h-8 text-orange-300 dark:text-orange-800 mx-auto mb-2" />
             <p className="text-xs font-bold text-slate-600 dark:text-slate-300">

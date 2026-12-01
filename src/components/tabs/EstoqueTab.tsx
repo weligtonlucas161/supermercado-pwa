@@ -345,7 +345,9 @@ export const EstoqueTab: React.FC = () => {
     darkMode,
     storeColor,
     openScanner,
-    refreshProductsFromDatabase,
+    refreshDashboardSummary,
+    dashboardSummary,
+    mergeProductsInMemory,
     isSyncingWithDatabase,
     lastDatabaseSyncTime,
     avarias,
@@ -425,8 +427,8 @@ export const EstoqueTab: React.FC = () => {
     nomeFornecedorPromotor, mainTab, selectedCategory, debouncedSearchTerm.trim().toLowerCase(), sortBy,
   ])}`;
 
-  // 1. Produtos em Ruptura Iminente (Estoque <= Mínimo ou Zerado)
-  const ruptureProducts = useMemo(() => products.filter(p => p.stock <= p.minStock || p.stock === 0), [products]);
+  // 1. Contagem leve de produtos em ruptura (vinda do resumo SQL sem baixar todo o catálogo)
+  const ruptureCount = dashboardSummary.ruptureCount || products.filter(p => p.stock <= p.minStock || p.stock === 0).length;
 
   // Categorias disponíveis
   const categories = ['all', ...SETORES_DISPONIVEIS];
@@ -486,6 +488,7 @@ export const EstoqueTab: React.FC = () => {
       });
 
       if (controller.signal.aborted) return;
+      mergeProductsInMemory(res.items);
       setStockItems(res.items);
       setTotalCount(res.totalCount);
       setHasMore(res.hasMore);
@@ -596,6 +599,7 @@ export const EstoqueTab: React.FC = () => {
         });
 
       if (controller.signal.aborted) return;
+      mergeProductsInMemory(res.items);
       setStockItems(prev => {
         const existingIds = new Set(prev.map(p => p.id));
         const uniqueIncoming = res.items.filter(p => !existingIds.has(p.id));
@@ -695,8 +699,7 @@ export const EstoqueTab: React.FC = () => {
 
   const handleManualSync = async () => {
     invalidateStockCache(activeLojaId);
-    await refreshProductsFromDatabase();
-    await loadInitialData(true);
+    await Promise.all([refreshDashboardSummary(), loadInitialData(true)]);
   };
 
   return (
@@ -730,7 +733,7 @@ export const EstoqueTab: React.FC = () => {
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {mainTab === 'estoque' &&
-              `Localização em gôndola, saldos e consulta de código EAN-13 (${totalCount || products.length} itens no banco | Exibindo ${stockItems.length}).`}
+              `Localização em gôndola, saldos e consulta de código EAN-13 (${totalCount || dashboardSummary.totalProductsCount || products.length} itens no banco | Exibindo ${stockItems.length}).`}
             {mainTab === 'avarias' &&
               'Perdas, quebras e trocas registradas no estoque para reduzir o desperdício.'}
             {mainTab === 'rupturas' &&
@@ -792,7 +795,7 @@ export const EstoqueTab: React.FC = () => {
               mainTab === 'estoque' ? 'text-emerald-100' : 'text-slate-400'
             }`}
           >
-            {totalCount > 0 ? totalCount : products.length} {(totalCount || products.length) === 1 ? 'item' : 'itens'}
+            {totalCount > 0 ? totalCount : (dashboardSummary.totalProductsCount || products.length)} {(totalCount || dashboardSummary.totalProductsCount || products.length) === 1 ? 'item' : 'itens'}
           </div>
         </button>
 
@@ -836,7 +839,7 @@ export const EstoqueTab: React.FC = () => {
               mainTab === 'rupturas' ? 'text-orange-100' : 'text-slate-400'
             }`}
           >
-            {ruptureProducts.length} {ruptureProducts.length === 1 ? 'crítico' : 'críticos'}
+            {ruptureCount} {ruptureCount === 1 ? 'crítico' : 'críticos'}
           </div>
         </button>
       </div>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -46,7 +46,7 @@ const ROLE_LABELS: Record<string, string> = {
  * - Tarefas Pendentes de Auditoria
  */
 export const Dashboard: React.FC = () => {
-  const { products, validities, audits, setActiveTab, darkMode, storeColor } = useApp();
+  const { products, validities, audits, setActiveTab, darkMode, storeColor, dashboardSummary } = useApp();
 
   // Obter data de hoje em formato YYYY-MM-DD (fuso local)
   const todayStr = getLocalDateString();
@@ -55,9 +55,23 @@ export const Dashboard: React.FC = () => {
   const expiringToday = validities.filter(v => v.dueDate <= todayStr || v.status === 'urgent');
   const exactTodayCount = validities.filter(v => v.dueDate === todayStr).length;
 
-  // 2. Itens com Ruptura (estoque zerado ou abaixo do mínimo de segurança)
-  const ruptureItems = products.filter(p => p.stock <= p.minStock);
-  const zeroStockItems = products.filter(p => p.stock === 0);
+  // 2. Itens com Ruptura (amostra + contagem leve do resumo SQL sem baixar todo o catálogo)
+  const ruptureItems = useMemo(() => {
+    const merged = new Map<string, (typeof products)[number]>();
+    for (const p of dashboardSummary.ruptureSample) {
+      merged.set(p.id, p);
+    }
+    for (const p of products) {
+      if (p.stock <= p.minStock) merged.set(p.id, p);
+    }
+    return Array.from(merged.values()).sort((a, b) => a.stock - b.stock);
+  }, [dashboardSummary.ruptureSample, products]);
+
+  const totalRuptureCount = Math.max(dashboardSummary.ruptureCount, ruptureItems.length);
+  const totalZeroStockCount = Math.max(
+    dashboardSummary.zeroStockCount,
+    ruptureItems.filter(p => p.stock <= 0).length
+  );
 
   // 3. Tarefas Pendentes de Auditoria
   const pendingAudits = audits.filter(a => a.status === 'Em Andamento' || a.status === 'Pendente');
@@ -159,14 +173,14 @@ export const Dashboard: React.FC = () => {
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-                {zeroStockItems.length > 0 ? `${zeroStockItems.length} Zerados` : 'Estoque Baixo'}
+                {totalZeroStockCount > 0 ? `${totalZeroStockCount} Zerados` : 'Estoque Baixo'}
               </span>
             </div>
 
             <div>
               <div className="flex items-baseline gap-2">
                 <span className="text-3xl font-black text-slate-900 dark:text-white tracking-tight">
-                  {ruptureItems.length}
+                  {totalRuptureCount}
                 </span>
                 <span className="text-xs text-slate-400 font-medium">produtos</span>
               </div>
@@ -275,18 +289,20 @@ export const Dashboard: React.FC = () => {
 };
 
 export const InicioTab: React.FC = () => {
-  const { 
-    products, 
-    validities, 
-    setActiveTab, 
-    darkMode, 
-    applyDiscount, 
+  const {
+    products,
+    validities,
+    setActiveTab,
+    darkMode,
+    applyDiscount,
     openScanner,
     operator,
     currentUser,
     isGerente,
     storeName,
     storeColor,
+    dashboardSummary,
+    loadProductsForSector,
   } = useApp();
 
   const [isValidityModalOpen, setIsValidityModalOpen] = useState(false);
@@ -304,14 +320,25 @@ export const InicioTab: React.FC = () => {
     ['gerente', 'adm', 'master'].includes((currentUser?.cargo || operator.role || '').toLowerCase());
   const scopeToSector = hasSectorRestriction && !isManagerView;
 
+  useEffect(() => {
+    if (scopeToSector && userSector) {
+      void loadProductsForSector(userSector).catch(err =>
+        console.warn('Falha ao carregar itens do setor no Início:', err)
+      );
+    }
+  }, [scopeToSector, userSector, loadProductsForSector]);
+
   const matchesSector = (sector?: string) =>
     !scopeToSector || (sector || '').trim().toUpperCase() === userSector;
 
-  // Rupturas e vencidos do escopo do usuário (setor próprio ou loja inteira)
+  // Rupturas e vencidos do escopo do usuário (setor próprio ou amostra leve da loja)
   const { ruptureItems, expiredItems } = useMemo(() => {
-    const productById = new Map(products.map(p => [p.id, p]));
+    const catalogPool = new Map(products.map(p => [p.id, p]));
+    for (const p of dashboardSummary.ruptureSample) catalogPool.set(p.id, p);
+    for (const p of dashboardSummary.expiredSample) catalogPool.set(p.id, p);
+    const allPool = Array.from(catalogPool.values());
 
-    const ruptures: CriticalProductItem[] = products
+    const ruptures: CriticalProductItem[] = allPool
       .filter(p => p.stock <= p.minStock && matchesSector(p.category))
       .sort((a, b) => a.stock - b.stock || a.name.localeCompare(b.name, 'pt-BR'))
       .map(p => ({
@@ -329,7 +356,7 @@ export const InicioTab: React.FC = () => {
     const expiredFromLots: CriticalProductItem[] = validities
       .filter(v => v.dueDate && v.dueDate <= todayStr)
       .map(v => {
-        const product = productById.get(v.productId);
+        const product = catalogPool.get(v.productId);
         return { validity: v, sector: product?.category, code: product?.reducedCode || product?.ean };
       })
       .filter(({ sector }) => matchesSector(sector))
@@ -347,7 +374,7 @@ export const InicioTab: React.FC = () => {
         };
       });
 
-    const expiredFromProducts: CriticalProductItem[] = products
+    const expiredFromProducts: CriticalProductItem[] = allPool
       .filter(p => p.data_vencimento && p.data_vencimento.slice(0, 10) <= todayStr)
       .filter(p => matchesSector(p.category) && !coveredProductIds.has(p.id))
       .map(p => ({
@@ -366,7 +393,7 @@ export const InicioTab: React.FC = () => {
     );
 
     return { ruptureItems: ruptures, expiredItems: expired };
-  }, [products, validities, todayStr, scopeToSector, userSector]);
+  }, [products, dashboardSummary.ruptureSample, dashboardSummary.expiredSample, validities, todayStr, scopeToSector, userSector]);
 
   const combinedItems = useMemo(
     () => [...ruptureItems, ...expiredItems],
@@ -398,15 +425,19 @@ export const InicioTab: React.FC = () => {
     'Operador';
   const scopeLabel = scopeToSector ? `Setor ${userSector}` : 'Visão geral da loja';
 
+  const displayRuptureTotal = scopeToSector
+    ? ruptureItems.length
+    : Math.max(dashboardSummary.ruptureCount, ruptureItems.length);
+
   const alertParts: string[] = [];
   if (expiredItems.length > 0) {
     alertParts.push(
       `${expiredItems.length} ${expiredItems.length === 1 ? 'produto vencido' : 'produtos vencidos'}`
     );
   }
-  if (ruptureItems.length > 0) {
+  if (displayRuptureTotal > 0) {
     alertParts.push(
-      `${ruptureItems.length} ${ruptureItems.length === 1 ? 'item em ruptura' : 'itens em ruptura'}`
+      `${displayRuptureTotal} ${displayRuptureTotal === 1 ? 'item em ruptura' : 'itens em ruptura'}`
     );
   }
   const alertSummary =

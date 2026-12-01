@@ -21,12 +21,13 @@ import {
 import { useApp } from '../../context/AppContext';
 
 export const RuptureHistoryChart: React.FC = () => {
-  const { products, audits, darkMode } = useApp();
+  const { products, audits, darkMode, dashboardSummary } = useApp();
 
-  // Quantidade real atual de produtos em ruptura no sistema
+  // Quantidade real atual de produtos em ruptura no sistema (resumo SQL leve + itens em memória)
   const currentRupturesCount = useMemo(() => {
-    return products.filter(p => p.stock <= p.minStock || p.stock === 0).length;
-  }, [products]);
+    const localCount = products.filter(p => p.stock <= p.minStock || p.stock === 0).length;
+    return Math.max(dashboardSummary.ruptureCount, localCount);
+  }, [products, dashboardSummary.ruptureCount]);
 
   // Auditorias concluídas nos últimos dias
   const completedAuditsCount = useMemo(() => {
