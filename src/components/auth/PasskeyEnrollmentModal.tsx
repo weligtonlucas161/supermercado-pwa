@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, ExternalLink, Fingerprint, ShieldCheck, Smartphone, X } from 'lucide-react';
 import {
   isEmbeddedIframe,
   listPasskeys,
   PasskeyError,
+  PUBLIC_PASSKEY_APP_URL,
   registerPasskey,
   setPasskeyDeviceInfo,
   supportsPasskeys,
@@ -34,19 +35,23 @@ export function PasskeyEnrollmentModal({
   const [busy, setBusy] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
-  const [showExternalTabHint, setShowExternalTabHint] = useState(false);
+  const [externalHintMode, setExternalHintMode] = useState<'none' | 'current' | 'official'>('none');
   const [existingCount, setExistingCount] = useState<number>(0);
+
+  const onPromptHandledRef = useRef(onPromptHandled);
+  onPromptHandledRef.current = onPromptHandled;
 
   const explicitRequest = justCompletedFirstLogin || forcePrompt;
   const safeExternalUrl =
     typeof window !== 'undefined' ? validateSafeHttpUrl(window.location.href) : null;
+  const safeOfficialUrl = validateSafeHttpUrl(PUBLIC_PASSKEY_APP_URL);
   const inIframe = isEmbeddedIframe();
 
   useEffect(() => {
     let cancelled = false;
     setSuccess(false);
     setError('');
-    setShowExternalTabHint(false);
+    setExternalHintMode('none');
 
     if (firstLogin || !supportsPasskeys() || !userId) {
       setOpen(false);
@@ -65,7 +70,7 @@ export function PasskeyEnrollmentModal({
       const hasPlatformUnlock = await supportsPlatformDeviceUnlock();
       if (cancelled) return;
       if (!hasPlatformUnlock) {
-        if (explicitRequest) onPromptHandled?.();
+        if (explicitRequest) onPromptHandledRef.current?.();
         return;
       }
 
@@ -77,21 +82,17 @@ export function PasskeyEnrollmentModal({
           setOpen(true);
         } else {
           localStorage.setItem(promptKey, 'enabled');
-          if (explicitRequest) onPromptHandled?.();
+          if (explicitRequest) onPromptHandledRef.current?.();
         }
       } catch (err) {
         if (cancelled) return;
-        // Se foi solicitado explicitamente (pós-primeiro-login ou checkbox no login), abre mostrando o diagnóstico claro
         if (explicitRequest) {
           if (err instanceof PasskeyError) {
             setError(err.message);
-            if (
-              inIframe &&
-              (err.code === 'ORIGIN_NOT_AUTHORIZED' ||
-                err.code === 'IFRAME_BLOCKED' ||
-                err.code === 'RP_ID_MISMATCH')
-            ) {
-              setShowExternalTabHint(true);
+            if (err.code === 'ORIGIN_NOT_AUTHORIZED' || err.code === 'RP_ID_MISMATCH') {
+              setExternalHintMode('official');
+            } else if (inIframe && err.code === 'IFRAME_BLOCKED') {
+              setExternalHintMode('current');
             }
           }
           setOpen(true);
@@ -103,20 +104,20 @@ export function PasskeyEnrollmentModal({
     return () => {
       cancelled = true;
     };
-  }, [userId, firstLogin, explicitRequest, forcePrompt, inIframe, onPromptHandled]);
+  }, [userId, firstLogin, explicitRequest, forcePrompt, inIframe]);
 
   if (!open) return null;
 
   const dismiss = () => {
     localStorage.setItem(`superpwa_passkey_prompt_${userId}`, 'dismissed');
     setOpen(false);
-    onPromptHandled?.();
+    onPromptHandledRef.current?.();
   };
 
   const enroll = async () => {
     setBusy(true);
     setError('');
-    setShowExternalTabHint(false);
+    setExternalHintMode('none');
     try {
       await registerPasskey(matricula);
       localStorage.setItem(`superpwa_passkey_prompt_${userId}`, 'enabled');
@@ -124,18 +125,15 @@ export function PasskeyEnrollmentModal({
       setSuccess(true);
       window.setTimeout(() => {
         setOpen(false);
-        onPromptHandled?.();
+        onPromptHandledRef.current?.();
       }, 1100);
     } catch (e) {
       if (e instanceof PasskeyError) {
         setError(e.message);
-        if (
-          inIframe &&
-          (e.code === 'IFRAME_BLOCKED' ||
-            e.code === 'ORIGIN_NOT_AUTHORIZED' ||
-            e.code === 'RP_ID_MISMATCH')
-        ) {
-          setShowExternalTabHint(true);
+        if (e.code === 'ORIGIN_NOT_AUTHORIZED' || e.code === 'RP_ID_MISMATCH') {
+          setExternalHintMode('official');
+        } else if (inIframe && e.code === 'IFRAME_BLOCKED') {
+          setExternalHintMode('current');
         }
       } else {
         setError(
@@ -146,6 +144,13 @@ export function PasskeyEnrollmentModal({
       setBusy(false);
     }
   };
+
+  const hintHref =
+    externalHintMode === 'official'
+      ? safeOfficialUrl
+      : externalHintMode === 'current'
+        ? safeExternalUrl
+        : null;
 
   return (
     <div
@@ -211,15 +216,19 @@ export function PasskeyEnrollmentModal({
             className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-xs font-medium text-rose-700 dark:text-rose-300 space-y-2"
           >
             <p className="leading-relaxed">{error}</p>
-            {showExternalTabHint && safeExternalUrl && (
+            {hintHref && (
               <a
-                href={safeExternalUrl}
+                href={hintHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>Abrir aplicativo em uma nova aba</span>
+                <span>
+                  {externalHintMode === 'official'
+                    ? 'Abrir aplicativo no domínio autorizado'
+                    : 'Abrir aplicativo em uma nova aba'}
+                </span>
               </a>
             )}
           </div>

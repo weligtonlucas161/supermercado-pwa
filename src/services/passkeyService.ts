@@ -1,10 +1,14 @@
-import { getDbClient } from './db/client';
+import { getDbClient, getDbConfig } from './db/client';
 import { decryptSingleField } from '../utils/encryptionUtils';
 import { sanitizeIdentifier, sanitizeText } from '../utils/security';
 
 const LAST_PASSKEY_MATRICULA_KEY = 'superpwa_last_passkey_matricula';
 const DEVICE_PASSKEY_INFO_KEY = 'superpwa_passkey_device_info';
 const PENDING_PASSKEY_LINK_KEY = 'superpwa_pending_passkey_link';
+const PASSKEY_REQUEST_TIMEOUT_MS = 15_000;
+
+export const PUBLIC_PASSKEY_HOST = 'supermercado-pwa.vercel.app';
+export const PUBLIC_PASSKEY_APP_URL = `https://${PUBLIC_PASSKEY_HOST}`;
 
 export type PasskeyErrorCode =
   | 'UNSUPPORTED'
@@ -79,7 +83,8 @@ function serializeRegistrationCredential(credential: PublicKeyCredential): unkno
   };
 
   if (typeof response.getTransports === 'function') {
-    responsePayload.transports = response.getTransports();
+    const transports = response.getTransports();
+    if (Array.isArray(transports)) responsePayload.transports = transports;
   }
   if (typeof response.getAuthenticatorData === 'function') {
     const authData = response.getAuthenticatorData();
@@ -137,6 +142,30 @@ function hostMatchesRpId(hostname: string, rpId: string): boolean {
   const cleanRpId = rpId.trim().toLowerCase();
   if (!cleanHost || !cleanRpId) return false;
   return cleanHost === cleanRpId || cleanHost.endsWith(`.${cleanRpId}`);
+}
+
+function mapCredentialDescriptors(rawList: unknown): PublicKeyCredentialDescriptor[] {
+  if (!Array.isArray(rawList)) return [];
+  const mapped: PublicKeyCredentialDescriptor[] = [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as { id?: unknown; type?: unknown; transports?: unknown };
+    if (typeof item.id !== 'string' || !item.id) continue;
+    const descriptor: PublicKeyCredentialDescriptor = {
+      id: b64ToArrayBuffer(item.id),
+      type: item.type === 'public-key' || typeof item.type !== 'string' ? 'public-key' : (item.type as PublicKeyCredentialType),
+    };
+    if (Array.isArray(item.transports)) {
+      const validTransports = item.transports.filter(
+        (t): t is AuthenticatorTransport => typeof t === 'string' && t.length > 0
+      );
+      if (validTransports.length > 0) {
+        descriptor.transports = validTransports;
+      }
+    }
+    mapped.push(descriptor);
+  }
+  return mapped;
 }
 
 export function isEmbeddedIframe(): boolean {
@@ -304,47 +333,16 @@ function mapWebAuthnError(err: unknown, mode: 'create' | 'get'): PasskeyError {
   );
 }
 
-async function parseEdgeFunctionError(error: unknown): Promise<{ status?: number; serverError?: string; isFetchError: boolean }> {
-  const errObj = error as { name?: string; message?: string; context?: unknown } | null;
-  const isFetchError =
-    errObj?.name === 'FunctionsFetchError' ||
-    (typeof errObj?.message === 'string' &&
-      (errObj.message.includes('Failed to send a request') || errObj.message.includes('Failed to fetch')));
-
-  let status: number | undefined;
-  let serverError: string | undefined;
-
-  if (errObj?.context instanceof Response) {
-    status = errObj.context.status;
-    try {
-      const cloned = errObj.context.clone();
-      const json = (await cloned.json()) as { error?: unknown; message?: unknown } | null;
-      if (typeof json?.error === 'string' && json.error.trim()) {
-        serverError = json.error.trim();
-      } else if (typeof json?.message === 'string' && json.message.trim()) {
-        serverError = json.message.trim();
-      }
-    } catch {
-      try {
-        const text = await errObj.context.clone().text();
-        if (text && text.length < 240) serverError = text.trim();
-      } catch {
-        // ignore body parse failure
-      }
-    }
-  }
-
-  return { status, serverError, isFetchError };
-}
-
-async function ensureActiveSession(): Promise<void> {
+async function ensureActiveSession(): Promise<string> {
   const db = getDbClient();
   if (!db) throw new PasskeyError('UNKNOWN', 'Servidor indisponível.');
 
   const { data } = await db.auth.getSession();
   if (data.session?.access_token) {
     const expiresAt = (data.session.expires_at ?? 0) * 1000;
-    if (!expiresAt || expiresAt - Date.now() > 30_000) return;
+    if (!expiresAt || expiresAt - Date.now() > 30_000) {
+      return data.session.access_token;
+    }
   }
 
   const { data: refreshed, error } = await db.auth.refreshSession();
@@ -354,65 +352,101 @@ async function ensureActiveSession(): Promise<void> {
       'Sua sessão de segurança não está ativa no servidor. Entre novamente com matrícula e senha para vincular a chave de acesso.'
     );
   }
+  return refreshed.session.access_token;
 }
 
-async function invoke(action: string, data: Record<string, unknown> = {}) {
-  const db = getDbClient();
-  if (!db) throw new PasskeyError('UNKNOWN', 'Servidor indisponível.');
+async function invoke(
+  action: string,
+  data: Record<string, unknown> = {},
+  accessToken?: string
+): Promise<Record<string, any>> {
+  const cfg = getDbConfig();
+  if (!cfg.isConfigured || !cfg.url || !cfg.key) {
+    throw new PasskeyError('UNKNOWN', 'Servidor de banco de dados não configurado.');
+  }
 
-  const { data: response, error } = await db.functions.invoke('passkey', {
-    body: { action, ...data },
-  });
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const endpoint = `${cfg.url.replace(/\/+$/, '')}/functions/v1/passkey`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PASSKEY_REQUEST_TIMEOUT_MS);
 
-  if (error) {
-    const { status, serverError, isFetchError } = await parseEdgeFunctionError(error);
-    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-    const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
-
-    if (
-      status === 403 ||
-      serverError?.toLowerCase().includes('origem') ||
-      (isFetchError && currentOrigin && !currentOrigin.includes('supermercado-pwa.vercel.app'))
-    ) {
+  let response: Response;
+  try {
+    // A função Edge `passkey` libera apenas authorization, apikey e content-type no CORS.
+    // Omitir x-client-info evita o bloqueio de preflight OPTIONS nos navegadores.
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: cfg.key,
+        Authorization: `Bearer ${accessToken || cfg.key}`,
+      },
+      body: JSON.stringify({ action, ...data }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err instanceof DOMException && err.name === 'AbortError') {
       throw new PasskeyError(
-        'ORIGIN_NOT_AUTHORIZED',
-        `O servidor de chaves de acesso ainda não autorizou o endereço atual (${currentHost || currentOrigin}). Acesse pelo endereço oficial publicado ou libere esta origem na função "passkey" do Supabase.`
+        'UNKNOWN',
+        'Tempo esgotado ao conectar ao serviço de chaves de acesso. Tente novamente.'
       );
     }
 
-    if (status === 401 || serverError?.toLowerCase().includes('sess')) {
+    if (currentHost && !hostMatchesRpId(currentHost, PUBLIC_PASSKEY_HOST)) {
+      throw new PasskeyError(
+        'ORIGIN_NOT_AUTHORIZED',
+        `O servidor de chaves de acesso ainda não autorizou o endereço atual (${currentHost}). Acesse pelo endereço publicado (${PUBLIC_PASSKEY_HOST}) ou libere esta origem na função "passkey" do Supabase.`
+      );
+    }
+
+    throw new PasskeyError(
+      'UNKNOWN',
+      'Não foi possível conectar ao serviço de chaves de acesso. Verifique sua internet ou tente entrar com matrícula e senha.'
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  let payload: Record<string, unknown> | null = null;
+  try {
+    const text = await response.text();
+    if (text) {
+      payload = JSON.parse(text) as Record<string, unknown>;
+    }
+  } catch {
+    payload = null;
+  }
+
+  const serverError =
+    typeof payload?.error === 'string' && payload.error.trim()
+      ? payload.error.trim()
+      : typeof payload?.message === 'string' && payload.message.trim()
+        ? payload.message.trim()
+        : undefined;
+
+  if (!response.ok || serverError) {
+    if (response.status === 403 || serverError?.toLowerCase().includes('origem')) {
+      throw new PasskeyError(
+        'ORIGIN_NOT_AUTHORIZED',
+        `O servidor de chaves de acesso não autorizou o endereço atual (${currentHost || PUBLIC_PASSKEY_HOST}).`
+      );
+    }
+
+    if (response.status === 401 || serverError?.toLowerCase().includes('sess')) {
       throw new PasskeyError(
         'SESSION_INVALID',
         'Sessão inválida ou expirada no servidor. Entre novamente com matrícula e senha para continuar.'
       );
     }
 
-    if (isFetchError) {
-      throw new PasskeyError(
-        'UNKNOWN',
-        'Não foi possível conectar ao serviço de chaves de acesso. Verifique sua internet ou tente entrar com matrícula e senha.'
-      );
-    }
-
-    throw new PasskeyError('UNKNOWN', serverError || error.message || 'Falha na autenticação por chave de acesso.');
+    throw new PasskeyError(
+      'UNKNOWN',
+      serverError || `Erro HTTP ${response.status} na autenticação por chave de acesso.`
+    );
   }
 
-  if (response?.error) {
-    const msg = String(response.error);
-    if (msg.toLowerCase().includes('origem')) {
-      const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
-      throw new PasskeyError(
-        'ORIGIN_NOT_AUTHORIZED',
-        `O servidor de chaves de acesso ainda não autorizou o endereço (${currentHost}).`
-      );
-    }
-    if (msg.toLowerCase().includes('sess')) {
-      throw new PasskeyError('SESSION_INVALID', 'Sessão expirada. Entre novamente com matrícula e senha.');
-    }
-    throw new PasskeyError('UNKNOWN', msg);
-  }
-
-  return response;
+  return (payload || {}) as Record<string, any>;
 }
 
 export async function registerPasskey(matriculaHint?: string): Promise<void> {
@@ -420,9 +454,9 @@ export async function registerPasskey(matriculaHint?: string): Promise<void> {
     throw new PasskeyError('UNSUPPORTED', 'Seu navegador não oferece suporte a chaves de acesso.');
   }
 
-  await ensureActiveSession();
+  const accessToken = await ensureActiveSession();
 
-  const { options } = await invoke('register-options');
+  const { options } = await invoke('register-options', {}, accessToken);
   if (!options?.challenge || !options?.user?.id) {
     throw new PasskeyError('UNKNOWN', 'O servidor não retornou os parâmetros de cadastro da chave.');
   }
@@ -436,14 +470,7 @@ export async function registerPasskey(matriculaHint?: string): Promise<void> {
     );
   }
 
-  const excludeCredentials = Array.isArray(options.excludeCredentials)
-    ? options.excludeCredentials
-        .filter((c: { id?: unknown }) => c && typeof c.id === 'string' && c.id.length > 0)
-        .map((c: { id: string } & Record<string, unknown>) => ({
-          ...c,
-          id: b64ToArrayBuffer(c.id),
-        }))
-    : [];
+  const excludeCredentials = mapCredentialDescriptors(options.excludeCredentials);
 
   const publicKey: PublicKeyCredentialCreationOptions = {
     ...options,
@@ -469,7 +496,7 @@ export async function registerPasskey(matriculaHint?: string): Promise<void> {
     throw new PasskeyError('CANCELLED', 'Criação da chave cancelada.');
   }
 
-  await invoke('register-verify', { credential: serializeRegistrationCredential(credential) });
+  await invoke('register-verify', { credential: serializeRegistrationCredential(credential) }, accessToken);
   if (matriculaHint) {
     setPasskeyDeviceInfo(matriculaHint);
   }
@@ -499,21 +526,18 @@ export async function authenticateWithPasskey(matriculaHint?: string) {
     );
   }
 
-  const allowCredentials = Array.isArray(options.allowCredentials)
-    ? options.allowCredentials
-        .filter((c: { id?: unknown }) => c && typeof c.id === 'string' && c.id.length > 0)
-        .map((c: { id: string } & Record<string, unknown>) => ({
-          ...c,
-          id: b64ToArrayBuffer(c.id),
-        }))
-    : [];
+  const allowCredentials = mapCredentialDescriptors(options.allowCredentials);
 
   const publicKey: PublicKeyCredentialRequestOptions = {
     ...options,
     challenge: b64ToArrayBuffer(options.challenge),
     userVerification: options.userVerification || 'required',
-    ...(allowCredentials.length > 0 ? { allowCredentials } : {}),
   };
+  if (allowCredentials.length > 0) {
+    publicKey.allowCredentials = allowCredentials;
+  } else {
+    delete publicKey.allowCredentials;
+  }
 
   let credential: PublicKeyCredential | null;
   try {
@@ -585,8 +609,8 @@ export async function authenticateWithPasskey(matriculaHint?: string) {
 }
 
 export async function listPasskeyDetails(): Promise<{ count: number; items: PasskeyCredentialSummary[] }> {
-  await ensureActiveSession();
-  const result = await invoke('list');
+  const accessToken = await ensureActiveSession();
+  const result = await invoke('list', {}, accessToken);
   const rawList = Array.isArray(result.credentials) ? result.credentials : [];
   const items: PasskeyCredentialSummary[] = rawList.map((entry: Record<string, unknown>, idx: number) => ({
     id: String(entry?.id || entry?.credential_id || `key-${idx + 1}`),

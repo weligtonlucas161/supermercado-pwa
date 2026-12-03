@@ -20,6 +20,7 @@ import {
   isEmbeddedIframe,
   PasskeyDeviceInfo,
   PasskeyError,
+  PUBLIC_PASSKEY_APP_URL,
   setPendingPasskeyLink,
   supportsPasskeys,
   supportsPlatformDeviceUnlock,
@@ -37,7 +38,7 @@ export const LoginScreen: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [showExternalTabHint, setShowExternalTabHint] = useState(false);
+  const [externalHintMode, setExternalHintMode] = useState<'none' | 'current' | 'official'>('none');
 
   const [platformUnlockAvailable, setPlatformUnlockAvailable] = useState(false);
   const [linkedDevice, setLinkedDevice] = useState<PasskeyDeviceInfo | null>(() => getPasskeyDeviceInfo());
@@ -63,7 +64,14 @@ export const LoginScreen: React.FC = () => {
   const passkeySupported = supportsPasskeys();
   const safeExternalUrl =
     typeof window !== 'undefined' ? validateSafeHttpUrl(window.location.href) : null;
+  const safeOfficialUrl = validateSafeHttpUrl(PUBLIC_PASSKEY_APP_URL);
   const inIframe = isEmbeddedIframe();
+  const externalHintHref =
+    externalHintMode === 'official'
+      ? safeOfficialUrl
+      : externalHintMode === 'current'
+        ? safeExternalUrl
+        : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,7 +83,7 @@ export const LoginScreen: React.FC = () => {
 
     setIsLoading(true);
     setErrorMessage(null);
-    setShowExternalTabHint(false);
+    setExternalHintMode('none');
     setPendingPasskeyLink(linkPasskeyOnLogin && platformUnlockAvailable);
 
     try {
@@ -95,7 +103,7 @@ export const LoginScreen: React.FC = () => {
   const handlePasskeySignIn = async (hint?: string) => {
     setIsLoading(true);
     setErrorMessage(null);
-    setShowExternalTabHint(false);
+    setExternalHintMode('none');
 
     try {
       const result = await loginWithPasskey(hint || undefined);
@@ -105,13 +113,10 @@ export const LoginScreen: React.FC = () => {
         if (result.code === 'NO_CREDENTIAL') {
           setLinkPasskeyOnLogin(true);
         }
-        if (
-          inIframe &&
-          (result.code === 'IFRAME_BLOCKED' ||
-            result.code === 'ORIGIN_NOT_AUTHORIZED' ||
-            result.code === 'RP_ID_MISMATCH')
-        ) {
-          setShowExternalTabHint(true);
+        if (result.code === 'ORIGIN_NOT_AUTHORIZED' || result.code === 'RP_ID_MISMATCH') {
+          setExternalHintMode('official');
+        } else if (inIframe && result.code === 'IFRAME_BLOCKED') {
+          setExternalHintMode('current');
         }
       }
     } catch (err) {
@@ -120,13 +125,10 @@ export const LoginScreen: React.FC = () => {
         if (err.code === 'NO_CREDENTIAL') {
           setLinkPasskeyOnLogin(true);
         }
-        if (
-          inIframe &&
-          (err.code === 'IFRAME_BLOCKED' ||
-            err.code === 'ORIGIN_NOT_AUTHORIZED' ||
-            err.code === 'RP_ID_MISMATCH')
-        ) {
-          setShowExternalTabHint(true);
+        if (err.code === 'ORIGIN_NOT_AUTHORIZED' || err.code === 'RP_ID_MISMATCH') {
+          setExternalHintMode('official');
+        } else if (inIframe && err.code === 'IFRAME_BLOCKED') {
+          setExternalHintMode('current');
         }
       } else {
         setErrorMessage('Não foi possível entrar com a chave de acesso.');
@@ -278,15 +280,19 @@ export const LoginScreen: React.FC = () => {
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-500 mt-0.5" />
                 <span className="leading-relaxed">{errorMessage}</span>
               </div>
-              {showExternalTabHint && safeExternalUrl && (
+              {externalHintHref && (
                 <a
-                  href={safeExternalUrl}
+                  href={externalHintHref}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline pl-6"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Abrir aplicativo em uma nova aba</span>
+                  <span>
+                    {externalHintMode === 'official'
+                      ? 'Abrir aplicativo no domínio autorizado'
+                      : 'Abrir aplicativo em uma nova aba'}
+                  </span>
                 </a>
               )}
             </div>

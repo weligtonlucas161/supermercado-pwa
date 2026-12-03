@@ -36,6 +36,7 @@ import {
   listPasskeyDetails,
   PasskeyDeviceInfo,
   PasskeyError,
+  PUBLIC_PASSKEY_APP_URL,
   registerPasskey,
   setPasskeyDeviceInfo,
   supportsPlatformDeviceUnlock,
@@ -78,10 +79,15 @@ export const ConfiguracoesTab: React.FC = () => {
   const [passkeySupport, setPasskeySupport] = useState<'checking' | 'available' | 'unavailable'>('checking');
   const [passkeyCount, setPasskeyCount] = useState<number | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
-  const [passkeyNotice, setPasskeyNotice] = useState<{ type: 'success' | 'error'; message: string; showExternalTab?: boolean } | null>(null);
+  const [passkeyNotice, setPasskeyNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    hintMode?: 'none' | 'current' | 'official';
+  } | null>(null);
   const [linkedDevice, setLinkedDevice] = useState<PasskeyDeviceInfo | null>(() => getPasskeyDeviceInfo());
   const inIframe = isEmbeddedIframe();
   const safeExternalUrl = typeof window !== 'undefined' ? validateSafeHttpUrl(window.location.href) : null;
+  const safeOfficialUrl = validateSafeHttpUrl(PUBLIC_PASSKEY_APP_URL);
 
   useEffect(() => {
     let active = true;
@@ -104,7 +110,7 @@ export const ConfiguracoesTab: React.FC = () => {
               setPasskeyNotice({
                 type: 'error',
                 message: err.message,
-                showExternalTab: inIframe,
+                hintMode: 'official',
               });
             }
           }
@@ -113,7 +119,7 @@ export const ConfiguracoesTab: React.FC = () => {
     };
     void check();
     return () => { active = false; };
-  }, [currentUser?.id, inIframe]);
+  }, [currentUser?.id]);
 
   const handleRegisterPasskey = async () => {
     if (passkeyBusy || passkeySupport !== 'available') return;
@@ -138,14 +144,16 @@ export const ConfiguracoesTab: React.FC = () => {
     } catch (err) {
       triggerScanBeep(false);
       if (err instanceof PasskeyError) {
+        const hintMode =
+          err.code === 'ORIGIN_NOT_AUTHORIZED' || err.code === 'RP_ID_MISMATCH'
+            ? 'official'
+            : inIframe && err.code === 'IFRAME_BLOCKED'
+              ? 'current'
+              : 'none';
         setPasskeyNotice({
           type: 'error',
           message: err.message,
-          showExternalTab:
-            inIframe &&
-            (err.code === 'IFRAME_BLOCKED' ||
-              err.code === 'ORIGIN_NOT_AUTHORIZED' ||
-              err.code === 'RP_ID_MISMATCH'),
+          hintMode,
         });
       } else {
         setPasskeyNotice({
@@ -373,14 +381,18 @@ export const ConfiguracoesTab: React.FC = () => {
                 )}
                 <span className="leading-relaxed">{passkeyNotice.message}</span>
               </div>
-              {passkeyNotice.showExternalTab && safeExternalUrl && (
+              {(passkeyNotice.hintMode === 'official' ? safeOfficialUrl : passkeyNotice.hintMode === 'current' ? safeExternalUrl : null) && (
                 <a
-                  href={safeExternalUrl}
+                  href={(passkeyNotice.hintMode === 'official' ? safeOfficialUrl : safeExternalUrl) || '#'}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline pl-6"
                 >
-                  <span>Abrir aplicativo em uma nova aba</span>
+                  <span>
+                    {passkeyNotice.hintMode === 'official'
+                      ? 'Abrir aplicativo no domínio autorizado'
+                      : 'Abrir aplicativo em uma nova aba'}
+                  </span>
                 </a>
               )}
             </div>
