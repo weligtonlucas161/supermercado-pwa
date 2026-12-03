@@ -30,10 +30,17 @@ import { PatchNotesModal } from '../modals/PatchNotesModal';
 import { TermsModal } from '../modals/TermsModal';
 import { triggerScanBeep } from '../../utils/haptics';
 import {
-  listPasskeys,
+  clearLastPasskeyMatricula,
+  getPasskeyDeviceInfo,
+  isEmbeddedIframe,
+  listPasskeyDetails,
+  PasskeyDeviceInfo,
+  PasskeyError,
   registerPasskey,
+  setPasskeyDeviceInfo,
   supportsPlatformDeviceUnlock,
 } from '../../services/passkeyService';
+import { validateSafeHttpUrl } from '../../utils/security';
 
 export const ConfiguracoesTab: React.FC = () => {
   const { 
@@ -71,7 +78,10 @@ export const ConfiguracoesTab: React.FC = () => {
   const [passkeySupport, setPasskeySupport] = useState<'checking' | 'available' | 'unavailable'>('checking');
   const [passkeyCount, setPasskeyCount] = useState<number | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
-  const [passkeyNotice, setPasskeyNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [passkeyNotice, setPasskeyNotice] = useState<{ type: 'success' | 'error'; message: string; showExternalTab?: boolean } | null>(null);
+  const [linkedDevice, setLinkedDevice] = useState<PasskeyDeviceInfo | null>(() => getPasskeyDeviceInfo());
+  const inIframe = isEmbeddedIframe();
+  const safeExternalUrl = typeof window !== 'undefined' ? validateSafeHttpUrl(window.location.href) : null;
 
   useEffect(() => {
     let active = true;
@@ -85,16 +95,25 @@ export const ConfiguracoesTab: React.FC = () => {
       setPasskeySupport('available');
       if (currentUser?.id) {
         try {
-          const count = await listPasskeys();
+          const { count } = await listPasskeyDetails();
           if (active) setPasskeyCount(count);
-        } catch {
-          if (active) setPasskeyCount(null);
+        } catch (err) {
+          if (active) {
+            setPasskeyCount(null);
+            if (err instanceof PasskeyError && err.code === 'ORIGIN_NOT_AUTHORIZED') {
+              setPasskeyNotice({
+                type: 'error',
+                message: err.message,
+                showExternalTab: inIframe,
+              });
+            }
+          }
         }
       }
     };
     void check();
     return () => { active = false; };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, inIframe]);
 
   const handleRegisterPasskey = async () => {
     if (passkeyBusy || passkeySupport !== 'available') return;
@@ -105,22 +124,47 @@ export const ConfiguracoesTab: React.FC = () => {
       if (currentUser?.id) {
         localStorage.setItem(`superpwa_passkey_prompt_${currentUser.id}`, 'enabled');
       }
-      const nextCount = await listPasskeys().catch(() => (passkeyCount ?? 0) + 1);
-      setPasskeyCount(nextCount);
+      if (currentUser?.matricula) {
+        setPasskeyDeviceInfo(currentUser.matricula);
+        setLinkedDevice(getPasskeyDeviceInfo());
+      }
+      const { count } = await listPasskeyDetails().catch(() => ({ count: (passkeyCount ?? 0) + 1, items: [] }));
+      setPasskeyCount(count);
       triggerScanBeep(true);
       setPasskeyNotice({
         type: 'success',
-        message: 'Chave de acesso ativada! Nos próximos acessos você poderá entrar usando o desbloqueio deste aparelho.',
+        message: 'Chave de acesso vinculada ao login! Nos próximos acessos você poderá entrar usando o desbloqueio deste aparelho.',
       });
     } catch (err) {
       triggerScanBeep(false);
-      setPasskeyNotice({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Não foi possível cadastrar a chave de acesso.',
-      });
+      if (err instanceof PasskeyError) {
+        setPasskeyNotice({
+          type: 'error',
+          message: err.message,
+          showExternalTab:
+            inIframe &&
+            (err.code === 'IFRAME_BLOCKED' ||
+              err.code === 'ORIGIN_NOT_AUTHORIZED' ||
+              err.code === 'RP_ID_MISMATCH'),
+        });
+      } else {
+        setPasskeyNotice({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Não foi possível cadastrar a chave de acesso.',
+        });
+      }
     } finally {
       setPasskeyBusy(false);
     }
+  };
+
+  const handleUnlinkDevice = () => {
+    clearLastPasskeyMatricula();
+    setLinkedDevice(null);
+    setPasskeyNotice({
+      type: 'success',
+      message: 'Atalho de desbloqueio removido deste aparelho. Você pode vinculá-lo novamente a qualquer momento.',
+    });
   };
 
   // Estados de Alteração de Senha
@@ -296,22 +340,49 @@ export const ConfiguracoesTab: React.FC = () => {
             {passkeySupport === 'checking'
               ? 'Verificando compatibilidade do dispositivo...'
               : passkeySupport === 'available'
-                ? 'Use a impressão digital, reconhecimento facial ou PIN/senha de desbloqueio do dispositivo para entrar rapidamente sem digitar a senha.'
+                ? 'Use a impressão digital, reconhecimento facial ou PIN/senha de desbloqueio do dispositivo para entrar rapidamente na tela de login sem digitar a senha.'
                 : 'Este navegador ou dispositivo não oferece um autenticador de plataforma compatível com chaves de acesso.'}
           </p>
 
+          {linkedDevice && (
+            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                Atalho de login vinculado neste aparelho: <strong className="font-mono">{linkedDevice.matricula}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={handleUnlinkDevice}
+                className="text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+              >
+                Remover atalho local
+              </button>
+            </div>
+          )}
+
           {passkeyNotice && (
-            <div className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
+            <div className={`p-3 rounded-xl text-xs space-y-1.5 ${
               passkeyNotice.type === 'success'
                 ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
                 : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20'
             }`}>
-              {passkeyNotice.type === 'success' ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertCircle className="w-4 h-4 shrink-0" />
+              <div className="flex items-start gap-2">
+                {passkeyNotice.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
+                <span className="leading-relaxed">{passkeyNotice.message}</span>
+              </div>
+              {passkeyNotice.showExternalTab && safeExternalUrl && (
+                <a
+                  href={safeExternalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline pl-6"
+                >
+                  <span>Abrir aplicativo em uma nova aba</span>
+                </a>
               )}
-              <span>{passkeyNotice.message}</span>
             </div>
           )}
 
@@ -326,8 +397,8 @@ export const ConfiguracoesTab: React.FC = () => {
               {passkeyBusy
                 ? 'Aguardando confirmação no aparelho...'
                 : passkeyCount && passkeyCount > 0
-                  ? 'Adicionar chave neste aparelho'
-                  : 'Ativar chave de acesso neste aparelho'}
+                  ? 'Vincular outra chave neste aparelho'
+                  : 'Ativar e vincular chave neste aparelho'}
             </span>
           </button>
         </div>

@@ -14,6 +14,7 @@ import { LoginScreen } from './components/auth/LoginScreen';
 import { InicioTab } from './components/tabs/InicioTab';
 
 import { PasskeyEnrollmentModal } from './components/auth/PasskeyEnrollmentModal';
+import { consumePendingPasskeyLink } from './services/passkeyService';
 import { FirstLoginPasswordModal } from './components/auth/FirstLoginPasswordModal';
 import { StoreChatModal } from './components/chat/StoreChatModal';
 
@@ -44,7 +45,20 @@ function AppContent() {
   // Modal de Alteração de Senha no Primeiro Login com opção de fechar
   const [isFirstLoginDismissed, setIsFirstLoginDismissed] = useState(false);
   const [justCompletedFirstLogin, setJustCompletedFirstLogin] = useState(false);
+  const [requestedPasskeyLink, setRequestedPasskeyLink] = useState(false);
   const showFirstLoginModal = Boolean(currentUser && currentUser.primeiro_login) && !isFirstLoginDismissed;
+
+  useEffect(() => {
+    if (isAuthenticated && currentUser) {
+      if (consumePendingPasskeyLink()) {
+        setRequestedPasskeyLink(true);
+      }
+    } else {
+      setRequestedPasskeyLink(false);
+      setJustCompletedFirstLogin(false);
+      setIsFirstLoginDismissed(false);
+    }
+  }, [isAuthenticated, currentUser?.id]);
 
   const handleFirstLoginPasswordChanged = async (newPassword: string, newEmail?: string) => {
     const res = await updateUserPassword(newPassword, newEmail);
@@ -129,7 +143,11 @@ function AppContent() {
             userName={currentUser.nome}
             firstLogin={Boolean(currentUser.primeiro_login)}
             justCompletedFirstLogin={justCompletedFirstLogin}
-            onPromptHandled={() => setJustCompletedFirstLogin(false)}
+            forcePrompt={requestedPasskeyLink}
+            onPromptHandled={() => {
+              setJustCompletedFirstLogin(false);
+              setRequestedPasskeyLink(false);
+            }}
           />
         )}
         {showFirstLoginModal && (
@@ -203,7 +221,11 @@ function AppContent() {
           userName={currentUser.nome}
           firstLogin={Boolean(currentUser.primeiro_login)}
           justCompletedFirstLogin={justCompletedFirstLogin}
-          onPromptHandled={() => setJustCompletedFirstLogin(false)}
+          forcePrompt={requestedPasskeyLink}
+          onPromptHandled={() => {
+            setJustCompletedFirstLogin(false);
+            setRequestedPasskeyLink(false);
+          }}
         />
       )}
       {/* Modal de Alteração de Senha no Primeiro Login */}

@@ -27,7 +27,7 @@ import {
   loadStoredData, 
   saveStoredData 
 } from '../data/mockData';
-import { authenticateWithPasskey } from '../services/passkeyService';
+import { authenticateWithPasskey, PasskeyError, PasskeyErrorCode } from '../services/passkeyService';
 import { useOnlineStatus } from '../pwa/useOnlineStatus';
 import { useBackgroundSync } from '../pwa/useBackgroundSync';
 import { triggerScanBeep } from '../utils/haptics';
@@ -131,7 +131,7 @@ interface AppContextType {
   isSaasAdmin: boolean;
   isGerente: boolean;
   login: (matricula: string, senha: string) => Promise<{ success: boolean; message?: string }>;
-  loginWithPasskey: (matriculaHint?: string) => Promise<{ success: boolean; message?: string }>;
+  loginWithPasskey: (matriculaHint?: string) => Promise<{ success: boolean; message?: string; code?: PasskeyErrorCode }>;
   logout: (force?: boolean) => void;
   disconnectedMessage: string | null;
   clearDisconnectedMessage: () => void;
@@ -578,7 +578,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       return finishLogin(await authenticateWithPasskey(matriculaHint) as LoginResult);
     } catch (error) {
-      return { success: false, message: error instanceof Error ? error.message : 'Falha ao usar a chave de acesso.' };
+      return {
+        success: false,
+        message: error instanceof Error ? error.message : 'Falha ao usar a chave de acesso.',
+        code: error instanceof PasskeyError ? error.code : undefined,
+      };
     }
   };
 

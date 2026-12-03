@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Fingerprint, ShieldCheck, Smartphone, X } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Fingerprint, ShieldCheck, Smartphone, X } from 'lucide-react';
 import {
+  isEmbeddedIframe,
   listPasskeys,
+  PasskeyError,
   registerPasskey,
-  setLastPasskeyMatricula,
+  setPasskeyDeviceInfo,
   supportsPasskeys,
   supportsPlatformDeviceUnlock,
 } from '../../services/passkeyService';
+import { validateSafeHttpUrl } from '../../utils/security';
 
 interface PasskeyEnrollmentModalProps {
   userId: string;
@@ -14,6 +17,7 @@ interface PasskeyEnrollmentModalProps {
   userName?: string;
   firstLogin: boolean;
   justCompletedFirstLogin?: boolean;
+  forcePrompt?: boolean;
   onPromptHandled?: () => void;
 }
 
@@ -23,17 +27,26 @@ export function PasskeyEnrollmentModal({
   userName,
   firstLogin,
   justCompletedFirstLogin = false,
+  forcePrompt = false,
   onPromptHandled,
 }: PasskeyEnrollmentModalProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
+  const [showExternalTabHint, setShowExternalTabHint] = useState(false);
+  const [existingCount, setExistingCount] = useState<number>(0);
+
+  const explicitRequest = justCompletedFirstLogin || forcePrompt;
+  const safeExternalUrl =
+    typeof window !== 'undefined' ? validateSafeHttpUrl(window.location.href) : null;
+  const inIframe = isEmbeddedIframe();
 
   useEffect(() => {
     let cancelled = false;
     setSuccess(false);
     setError('');
+    setShowExternalTabHint(false);
 
     if (firstLogin || !supportsPasskeys() || !userId) {
       setOpen(false);
@@ -42,27 +55,45 @@ export function PasskeyEnrollmentModal({
 
     const promptKey = `superpwa_passkey_prompt_${userId}`;
     const storedStatus = localStorage.getItem(promptKey);
-    if (!justCompletedFirstLogin && storedStatus) {
+
+    if (!explicitRequest && storedStatus) {
       setOpen(false);
       return;
     }
 
     const checkAndOpen = async () => {
       const hasPlatformUnlock = await supportsPlatformDeviceUnlock();
-      if (cancelled || !hasPlatformUnlock) return;
+      if (cancelled) return;
+      if (!hasPlatformUnlock) {
+        if (explicitRequest) onPromptHandled?.();
+        return;
+      }
 
       try {
         const count = await listPasskeys();
         if (cancelled) return;
-        if (count === 0) {
+        setExistingCount(count);
+        if (count === 0 || forcePrompt) {
           setOpen(true);
         } else {
           localStorage.setItem(promptKey, 'enabled');
-          if (justCompletedFirstLogin) onPromptHandled?.();
+          if (explicitRequest) onPromptHandled?.();
         }
-      } catch {
-        // Após finalizar o primeiro acesso, exibe o convite de configuração mesmo se a checagem prévia falhar
-        if (!cancelled && justCompletedFirstLogin && storedStatus !== 'enabled') {
+      } catch (err) {
+        if (cancelled) return;
+        // Se foi solicitado explicitamente (pós-primeiro-login ou checkbox no login), abre mostrando o diagnóstico claro
+        if (explicitRequest) {
+          if (err instanceof PasskeyError) {
+            setError(err.message);
+            if (
+              inIframe &&
+              (err.code === 'ORIGIN_NOT_AUTHORIZED' ||
+                err.code === 'IFRAME_BLOCKED' ||
+                err.code === 'RP_ID_MISMATCH')
+            ) {
+              setShowExternalTabHint(true);
+            }
+          }
           setOpen(true);
         }
       }
@@ -72,7 +103,7 @@ export function PasskeyEnrollmentModal({
     return () => {
       cancelled = true;
     };
-  }, [userId, firstLogin, justCompletedFirstLogin, onPromptHandled]);
+  }, [userId, firstLogin, explicitRequest, forcePrompt, inIframe, onPromptHandled]);
 
   if (!open) return null;
 
@@ -85,17 +116,32 @@ export function PasskeyEnrollmentModal({
   const enroll = async () => {
     setBusy(true);
     setError('');
+    setShowExternalTabHint(false);
     try {
       await registerPasskey(matricula);
       localStorage.setItem(`superpwa_passkey_prompt_${userId}`, 'enabled');
-      if (matricula) setLastPasskeyMatricula(matricula);
+      if (matricula) setPasskeyDeviceInfo(matricula);
       setSuccess(true);
       window.setTimeout(() => {
         setOpen(false);
         onPromptHandled?.();
       }, 1100);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Não foi possível ativar a chave de acesso neste aparelho.');
+      if (e instanceof PasskeyError) {
+        setError(e.message);
+        if (
+          inIframe &&
+          (e.code === 'IFRAME_BLOCKED' ||
+            e.code === 'ORIGIN_NOT_AUTHORIZED' ||
+            e.code === 'RP_ID_MISMATCH')
+        ) {
+          setShowExternalTabHint(true);
+        }
+      } else {
+        setError(
+          e instanceof Error ? e.message : 'Não foi possível ativar a chave de acesso neste aparelho.'
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -128,7 +174,11 @@ export function PasskeyEnrollmentModal({
               Desbloqueio do Aparelho
             </span>
             <h2 id="passkey-title" className="text-lg font-black text-slate-900 dark:text-white mt-1.5">
-              {success ? 'Chave de acesso ativada!' : 'Ativar acesso rápido por biometria ou PIN'}
+              {success
+                ? 'Chave vinculada ao login!'
+                : existingCount > 0
+                  ? 'Vincular chave de acesso neste aparelho'
+                  : 'Ativar acesso rápido por biometria ou PIN'}
             </h2>
             {userName && (
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -144,7 +194,7 @@ export function PasskeyEnrollmentModal({
             <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
             <p className="leading-relaxed">
               Use a <strong>impressão digital</strong>, <strong>reconhecimento facial</strong> ou o{' '}
-              <strong>PIN / senha de desbloqueio</strong> deste aparelho para entrar nos próximos acessos sem precisar digitar sua senha.
+              <strong>PIN / senha de desbloqueio</strong> deste aparelho para entrar diretamente na tela de login sem precisar digitar sua senha.
             </p>
           </div>
           <div className="flex items-start gap-2.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
@@ -156,9 +206,23 @@ export function PasskeyEnrollmentModal({
         </div>
 
         {error && (
-          <p role="alert" className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-xs font-medium text-rose-700 dark:text-rose-300">
-            {error}
-          </p>
+          <div
+            role="alert"
+            className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-xs font-medium text-rose-700 dark:text-rose-300 space-y-2"
+          >
+            <p className="leading-relaxed">{error}</p>
+            {showExternalTabHint && safeExternalUrl && (
+              <a
+                href={safeExternalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Abrir aplicativo em uma nova aba</span>
+              </a>
+            )}
+          </div>
         )}
 
         <div className="space-y-2">
