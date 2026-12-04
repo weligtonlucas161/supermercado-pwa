@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getDbClient } from '../../services/db/client';
 import { 
   Building2, 
   Server, 
@@ -68,6 +69,21 @@ export const AdminSaasScreen: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<'lojas' | 'gerentes' | 'servidor'>('lojas');
+
+  type UsageRow = { metric: string; screen: string; device: string; samples: number; failures: number; avg_ms: number };
+  const [usage, setUsage] = useState<UsageRow[]>([]);
+  const [usageStatus, setUsageStatus] = useState('Carregando...');
+  const loadUsage = async () => {
+    const db = getDbClient();
+    if (!db) { setUsageStatus('Banco indisponível'); return; }
+    try {
+      const { data, error } = await db.rpc('usage_telemetry_summary');
+      if (error) throw error;
+      setUsage((data || []) as UsageRow[]);
+      setUsageStatus('');
+    } catch { setUsageStatus('Não foi possível consultar os indicadores.'); }
+  };
+  useEffect(() => { void loadUsage(); }, []);
 
   // Telemetria do Servidor SaaS e Consumo por Loja
   const [telemetry, setTelemetry] = useState<SaasTelemetryData | null>(null);
@@ -443,6 +459,27 @@ export const AdminSaasScreen: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+        <details className="rounded-2xl border border-slate-300 dark:border-slate-700 p-4">
+          <summary className="cursor-pointer font-bold">Telemetria de uso e desempenho · últimos 7 dias</summary>
+          <div className="mt-4 space-y-3">
+            <p className="text-xs opacity-70">Dados agregados, sem identificação de funcionários. Navegação mede a resposta visual inicial, não o carregamento completo dos dados. API mede requisições REST observadas no navegador.</p>
+            <button type="button" onClick={() => void loadUsage()} className="rounded-lg bg-emerald-700 text-white px-3 py-2 text-xs font-bold">Atualizar indicadores</button>
+            {usageStatus && <p role="status" className="text-sm">{usageStatus}</p>}
+            {!usageStatus && !usage.length && <p className="text-sm">Aguardando os primeiros dados de uso.</p>}
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead><tr>{['Indicador','Tela','Dispositivo','Amostras','Falhas detectadas','Média (ms)'].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+                <tbody>{[...usage].sort((a,b) => Number(b.avg_ms)-Number(a.avg_ms)).map(row => (
+                  <tr key={row.metric+row.screen+row.device} className="border-t border-slate-200 dark:border-slate-700">
+                    <td className="p-2">{({navigation:'Navegação',api:'API REST',error:'Erro de execução'} as Record<string,string>)[row.metric] || row.metric}</td>
+                    <td className="p-2">{row.screen}</td><td className="p-2">{row.device === 'mobile' ? 'Celular' : 'Desktop'}</td>
+                    <td className="p-2">{row.samples}</td><td className="p-2">{row.failures}</td><td className="p-2">{row.metric === 'error' ? '—' : row.avg_ms}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          </div>
+        </details>
         
         {/* Banner de Isolamento Multi-Tenant */}
         <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-rose-950 dark:text-rose-200 text-xs flex items-center justify-between gap-3">
