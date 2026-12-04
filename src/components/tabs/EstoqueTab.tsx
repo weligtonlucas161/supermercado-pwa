@@ -348,7 +348,7 @@ export const EstoqueTab: React.FC = () => {
     return () => {
       observer.unobserve(currentTarget);
     };
-  }, [hasMore, isLoadingMore, isLoadingInitial, loadMoreItems, stockError]);
+  }, [hasMore, isLoadingMore, isLoadingInitial, loadMoreItems, stockError, mainTab]);
 
   const handleScanForSearch = () => {
     openScanner((scannedEan) => {
@@ -720,14 +720,14 @@ export const EstoqueTab: React.FC = () => {
                 }}>Tentar novamente</button>
               </div>
             )}
-            {isLoadingInitial ? (
+            {isLoadingInitial && stockItems.length === 0 ? (
               <div className="text-center py-16 rounded-3xl border border-dashed border-slate-200 dark:border-slate-800 space-y-3">
                 <RefreshCw className="w-8 h-8 text-emerald-500 animate-spin mx-auto" />
                 <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
                   Carregando produtos do banco de dados...
                 </p>
                 <p className="text-[11px] text-slate-400">
-                  Consulta paginada no Supabase via .range(0, 49) com projeção estrita
+                  Carregando apenas os produtos necessários.
                 </p>
               </div>
             ) : filteredStockItems.length === 0 && stockError ? null : filteredStockItems.length === 0 ? (
@@ -739,6 +739,7 @@ export const EstoqueTab: React.FC = () => {
             ) : (
               <>
                 {filteredStockItems.map(product => (
+                  <div key={product.id} style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 140px' }}>
                   <ProductCard
                     key={product.id}
                     product={product}
@@ -749,6 +750,7 @@ export const EstoqueTab: React.FC = () => {
                     onRequestDelete={(p) => setProductToDelete(p)}
                     onSelectProduct={(p) => setSelectedProductForDetail(p)}
                   />
+                  </div>
                 ))}
 
                 {/* Elemento de carregamento de rolagem contínua (loop visual de ~1 segundo a cada 50 itens) */}
