@@ -1,3 +1,4 @@
+import { requestAccountEmailChange } from '../../services/supabaseService';
 import React, { useState, useEffect } from 'react';
 import { getDbClient } from '../../services/db/client';
 import { 
@@ -64,6 +65,18 @@ export const AdminSaasScreen: React.FC = () => {
     darkMode,
     isDesktop 
   } = useApp();
+
+  const [ownEmail, setOwnEmail] = useState('');
+  const [ownEmailStatus, setOwnEmailStatus] = useState('');
+  const [ownEmailBusy, setOwnEmailBusy] = useState(false);
+  const changeOwnEmail = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (ownEmailBusy) return;
+    setOwnEmailBusy(true);
+    try { const result = await requestAccountEmailChange(ownEmail); setOwnEmailStatus(result.message); }
+    catch { setOwnEmailStatus('Falha de comunicação.'); }
+    finally { setOwnEmailBusy(false); }
+  };
 
   const [isDeletingStore, setIsDeletingStore] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -459,6 +472,15 @@ export const AdminSaasScreen: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+        <details className="rounded-xl border border-slate-300 dark:border-slate-700 p-4">
+          <summary className="cursor-pointer font-bold">E-mail da minha conta administrativa</summary>
+          <form onSubmit={changeOwnEmail} className="mt-3 space-y-2 text-sm">
+            <p>Cadastre ou altere seu e-mail pessoal para recuperação de acesso.</p>
+            <input type="email" required aria-label="Novo e-mail" value={ownEmail} onChange={e => setOwnEmail(e.target.value)} className="w-full rounded-lg border bg-transparent p-2" placeholder="Novo e-mail" />
+            <button disabled={ownEmailBusy} type="submit" className="rounded-lg bg-emerald-700 text-white px-3 py-2">{ownEmailBusy ? 'Aguarde…' : 'Solicitar confirmação'}</button>
+            <p role="status">{ownEmailStatus}</p>
+          </form>
+        </details>
         <details className="rounded-2xl border border-slate-300 dark:border-slate-700 p-4">
           <summary className="cursor-pointer font-bold">Telemetria de uso e desempenho · últimos 7 dias</summary>
           <div className="mt-4 space-y-3">
