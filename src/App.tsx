@@ -42,6 +42,70 @@ function AppContent() {
     storeColor
   } = useApp();
 
+  // Telemetria agregada, sem URLs, mensagens de erro ou identificadores pessoais.
+  const usageScreen = useRef<string>(activeTab);
+  useEffect(() => { usageScreen.current = activeTab; }, [activeTab]);
+  const usageRecord = useRef<(metric: string, ms: number, failed?: boolean) => void>(() => {});
+  useEffect(() => {
+    if (!isAuthenticated || isSaasAdmin || !currentUser?.id) return;
+    const db = getDbClient();
+    if (!db) return;
+    type Bucket = { metric: string; screen: string; device: string; samples: number; failures: number; total_ms: number };
+    const buckets = new Map<string, Bucket>();
+    let sending = false;
+    const device = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) ? 'mobile' : 'desktop';
+    const record = (metric: string, ms: number, failed = false) => {
+      const screen = ['inicio','estoque','validade','auditoria','equipe','loja','configuracoes'].includes(usageScreen.current) ? usageScreen.current : 'unknown';
+      const key = metric + ':' + screen;
+      const row = buckets.get(key) || { metric, screen, device, samples: 0, failures: 0, total_ms: 0 };
+      if (row.samples >= 500) return;
+      row.samples++;
+      row.failures += Number(failed);
+      row.total_ms += Math.max(0, Math.min(60000, Math.round(ms || 0)));
+      buckets.set(key, row);
+    };
+    usageRecord.current = record;
+    const onError = () => record('error', 0, true);
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onError);
+    let observer: PerformanceObserver | undefined;
+    try {
+      observer = new PerformanceObserver(list => {
+        for (const item of list.getEntries()) {
+          const entry = item as PerformanceResourceTiming & { responseStatus?: number };
+          if (!entry.name.includes('/rest/v1/') || entry.name.includes('usage_telemetry')) continue;
+          record('api', entry.duration, (entry.responseStatus || 0) >= 400);
+        }
+      });
+      observer.observe({ entryTypes: ['resource'] });
+    } catch { /* navegador sem suporte */ }
+    const flush = async () => {
+      if (sending || !navigator.onLine || !buckets.size) return;
+      sending = true;
+      const rows = Array.from(buckets.values());
+      buckets.clear();
+      try { await db.from('usage_telemetry').insert(rows); } catch { /* telemetria nunca bloqueia operações */ }
+      finally { sending = false; }
+    };
+    const timer = window.setInterval(() => { void flush(); }, 120000 + Math.random() * 60000);
+    return () => {
+      window.clearInterval(timer);
+      observer?.disconnect();
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onError);
+      usageRecord.current = () => {};
+    };
+  }, [isAuthenticated, isSaasAdmin, currentUser?.id]);
+  useEffect(() => {
+    if (!isAuthenticated || isSaasAdmin) return;
+    const start = performance.now();
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => usageRecord.current('navigation', performance.now() - start));
+    });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [activeTab, isAuthenticated, isSaasAdmin]);
+
   // Mantém a tela de estoque viva por sessão e escopo de autorização.
   const stockScope = JSON.stringify([currentUser?.id, currentUser?.loja_id, currentUser?.cargo, currentUser?.setor, currentUser?.codigo_fornecedor, operator.loja_id]);
   const [preparedStockScope, setPreparedStockScope] = useState<string | null>(null);
