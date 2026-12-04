@@ -42,6 +42,24 @@ function AppContent() {
     storeColor
   } = useApp();
 
+  // Mantém a tela de estoque viva por sessão e escopo de autorização.
+  const stockScope = JSON.stringify([currentUser?.id, currentUser?.loja_id, currentUser?.cargo, currentUser?.setor, currentUser?.codigo_fornecedor, operator.loja_id]);
+  const [preparedStockScope, setPreparedStockScope] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isAuthenticated || !currentUser?.id || isSaasAdmin) {
+      setPreparedStockScope(null);
+      return;
+    }
+    if (activeTab === 'estoque') {
+      setPreparedStockScope(stockScope);
+      return;
+    }
+    if (preparedStockScope === stockScope) return;
+    // Distribui a carga inicial entre sessões e não bloqueia a tela de início.
+    const timer = window.setTimeout(() => setPreparedStockScope(stockScope), 1500 + Math.random() * 2500);
+    return () => window.clearTimeout(timer);
+  }, [isAuthenticated, isSaasAdmin, currentUser?.id, stockScope, activeTab, preparedStockScope]);
+
   // Modal de Alteração de Senha no Primeiro Login com opção de fechar
   const [isFirstLoginDismissed, setIsFirstLoginDismissed] = useState(false);
   const [justCompletedFirstLogin, setJustCompletedFirstLogin] = useState(false);
@@ -197,12 +215,19 @@ function AppContent() {
         <Suspense fallback={screenLoading}>
           {activeTab === 'inicio' && <InicioTab />}
           {activeTab === 'validade' && <ValidadeTab />}
-          {activeTab === 'estoque' && <EstoqueTab key={JSON.stringify([currentUser?.id, currentUser?.loja_id, currentUser?.cargo, currentUser?.setor, currentUser?.codigo_fornecedor, operator.loja_id])} />}
+
           {activeTab === 'auditoria' && <AuditoriaTab />}
           {activeTab === 'equipe' && <SectorTeamTab />}
           {activeTab === 'loja' && <LojaTab />}
           {activeTab === 'configuracoes' && <ConfiguracoesTab />}
         </Suspense>
+        {(activeTab === 'estoque' || preparedStockScope === stockScope) && (
+          <div hidden={activeTab !== 'estoque'}>
+            <Suspense fallback={activeTab === 'estoque' ? screenLoading : null}>
+              <EstoqueTab key={stockScope} />
+            </Suspense>
+          </div>
+        )}
       </main>
 
       {/* Navegação Inferior PWA (com acesso a Loja para Gerentes) */}
