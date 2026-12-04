@@ -33,163 +33,99 @@ export async function getCacheKey(): Promise<CryptoKey> {
   return cachedKey;
 }
 
-function bufferToBase64(buffer: ArrayBuffer | Uint8Array): string {
-  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return window.btoa(binary);
-}
-
-function base64ToBuffer(base64: string): Uint8Array {
-  const binary = window.atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-interface EncryptedEnvelope {
+// IndexedDB: operações assíncronas, sem conversão Base64 ou limite do localStorage.
+interface CacheRecord {
+  key: string;
   epoch: number;
-  iv: string; // Base64 (12 bytes)
-  ciphertext: string; // Base64
-}
-
-interface CachePayload<T> {
   timestamp: number;
-  data: T;
+  iv: Uint8Array<ArrayBuffer>;
+  ciphertext: ArrayBuffer;
 }
-
-/**
- * Salva dados de estoque criptografados com timestamp no localStorage.
- */
+let connection: Promise<IDBDatabase> | undefined;
+let queue: Promise<unknown> = Promise.resolve();
+function openCache(): Promise<IDBDatabase> {
+  if (!connection) {
+    connection = new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('superpwa-stock-cache-v4', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('stock', { keyPath: 'key' });
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    }).catch(error => { connection = undefined; throw error; });
+  }
+  return connection;
+}
+function ordered<T>(fn: () => Promise<T>): Promise<T> {
+  const next = queue.then(fn, fn);
+  queue = next.catch(() => undefined);
+  return next;
+}
+async function write(fn: (store: IDBObjectStore) => void): Promise<void> {
+  const db = await openCache();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('stock', 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+    fn(tx.objectStore('stock'));
+  });
+}
+const aad = (key: string) => new TextEncoder().encode(key);
 export async function setEncryptedCache<T>(key: string, data: T): Promise<void> {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-
+  const timestamp = Date.now();
+  const epoch = getEpoch();
   try {
-    const keyObj = await getCacheKey();
-    const iv = window.crypto.getRandomValues(new Uint8Array(12));
-
-    const payload: CachePayload<T> = {
-      timestamp: Date.now(),
-      data,
-    };
-
-    const encoded = new TextEncoder().encode(JSON.stringify(payload));
-    const encrypted = await window.crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv },
-      keyObj,
-      encoded
-    );
-
-    const envelope: EncryptedEnvelope = {
-      epoch: getEpoch(),
-      iv: bufferToBase64(iv),
-      ciphertext: bufferToBase64(encrypted),
-    };
-
-    const storageKey = `${CACHE_PREFIX}${key}`;
-    localStorage.setItem(storageKey, JSON.stringify(envelope));
-  } catch (err) {
-    console.warn('[encryptedCache] Falha ao gravar cache criptografado:', err);
-  }
+    await ordered(async () => {
+      if (epoch !== getEpoch()) return;
+      const cryptoKey = await getCacheKey();
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ciphertext = await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: aad(key) }, cryptoKey,
+        new TextEncoder().encode(JSON.stringify(data))
+      );
+      await write(store => store.put({ key, epoch, timestamp, iv, ciphertext } satisfies CacheRecord));
+    });
+  } catch (error) { console.warn('[encryptedCache] Falha ao gravar:', error); }
 }
-
-/**
- * Recupera e descriptografa dados de estoque do cache.
- * Se tiver mais de 4 horas, remove automaticamente e retorna null.
- */
 export async function getEncryptedCache<T>(key: string): Promise<{ data: T; timestamp: number } | null> {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
-
-  const storageKey = `${CACHE_PREFIX}${key}`;
-  const raw = localStorage.getItem(storageKey);
-  if (!raw) return null;
-
   try {
-    const envelope: EncryptedEnvelope = JSON.parse(raw);
-    if (!envelope.iv || !envelope.ciphertext || envelope.epoch !== getEpoch()) {
-      localStorage.removeItem(storageKey);
-      return null;
-    }
-
-    const keyObj = await getCacheKey();
-    const ivBytes = base64ToBuffer(envelope.iv);
-    const cipherBytes = base64ToBuffer(envelope.ciphertext);
-
-    const decryptedBuffer = await window.crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: ivBytes as unknown as BufferSource },
-      keyObj,
-      cipherBytes as unknown as BufferSource
-    );
-
-    const decryptedStr = new TextDecoder().decode(decryptedBuffer);
-    const payload: CachePayload<T> = JSON.parse(decryptedStr);
-
-    // Validação estrita de expiração: 4 horas
-    const age = Date.now() - (payload.timestamp || 0);
-    if (age > FOUR_HOURS_MS || age < 0) {
-      // Expirado: remove imediatamente
-      localStorage.removeItem(storageKey);
-      return null;
-    }
-
-    return {
-      data: payload.data,
-      timestamp: payload.timestamp,
+    return await ordered(async () => {
+      const db = await openCache();
+      const record = await new Promise<CacheRecord | undefined>((resolve, reject) => {
+        const req = db.transaction('stock').objectStore('stock').get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      if (!record || record.epoch !== getEpoch() || Date.now() - record.timestamp > FOUR_HOURS_MS) return null;
+      const clear = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: record.iv, additionalData: aad(key) }, await getCacheKey(), record.ciphertext
+      );
+      return { data: JSON.parse(new TextDecoder().decode(clear)) as T, timestamp: record.timestamp };
+    });
+  } catch { return null; }
+}
+function removeMatching(predicate: (record: CacheRecord) => boolean): Promise<void> {
+  return write(store => {
+    const req = store.openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      if (predicate(cursor.value as CacheRecord)) cursor.delete();
+      cursor.continue();
     };
-  } catch (err) {
-    console.warn('[encryptedCache] Falha ao descriptografar cache (dados corrompidos ou chave alterada):', err);
-    localStorage.removeItem(storageKey);
-    return null;
-  }
+  });
 }
-
-/**
- * Invalida o cache do estoque.
- * Pode ser filtrado por lojaId ou limpar todo o cache de estoque.
- */
 export function invalidateStockCache(lojaId?: string): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-
+  void ordered(() => removeMatching(record => !lojaId || record.key.startsWith(lojaId + '_'))).catch(() => undefined);
+  // Remove apenas caches legados; nunca altera dados operacionais.
   try {
-    const keysToRemove: string[] = [];
-    const targetPattern = lojaId ? `${CACHE_PREFIX}${lojaId}_` : CACHE_PREFIX;
-
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith(targetPattern)) {
-        keysToRemove.push(k);
-      }
+    const prefix = lojaId ? CACHE_PREFIX + lojaId + '_' : CACHE_PREFIX;
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(prefix)) localStorage.removeItem(key);
     }
-
-    keysToRemove.forEach(k => localStorage.removeItem(k));
-  } catch (err) {
-    console.warn('[encryptedCache] Falha ao invalidar cache:', err);
-  }
+  } catch { /* armazenamento indisponível */ }
 }
-
-/**
- * Limpa automaticamente todas as entradas expiradas com mais de 4 horas.
- */
 export async function cleanupExpiredStockCache(): Promise<void> {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-
   try {
-    const keysToCheck: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && k.startsWith(CACHE_PREFIX)) {
-        keysToCheck.push(k.replace(CACHE_PREFIX, ''));
-      }
-    }
-
-    for (const key of keysToCheck) {
-      await getEncryptedCache(key); // o próprio getEncryptedCache remove se estiver expirado
-    }
-  } catch {
-    // silencioso
-  }
+    await ordered(() => removeMatching(record => record.epoch !== getEpoch() || Date.now() - record.timestamp > FOUR_HOURS_MS));
+  } catch { /* cache opcional */ }
 }
