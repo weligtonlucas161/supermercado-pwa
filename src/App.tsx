@@ -236,6 +236,7 @@ function AppContent() {
           userName={currentUser?.nome || 'Usuário'}
           isSaasAdmin={false}
           onPasswordChanged={handleFirstLoginPasswordChanged}
+          onClose={() => setIsFirstLoginDismissed(true)}
         />
       )}
     </div>
