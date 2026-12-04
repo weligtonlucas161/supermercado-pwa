@@ -117,7 +117,7 @@ export const EstoqueTab: React.FC = () => {
     : '';
   const cacheKey = `${activeLojaId}_${JSON.stringify([
     currentUser?.id, currentUser?.cargo, currentUser?.setor, effectiveSupplierCode,
-    nomeFornecedorPromotor, mainTab, selectedCategory, selectedDepartment, debouncedSearchTerm.trim().toLowerCase(), sortBy,
+    nomeFornecedorPromotor, selectedCategory, selectedDepartment, debouncedSearchTerm.trim().toLowerCase(), sortBy,
   ])}`;
 
   // 1. Contagem leve de produtos em ruptura (vinda do resumo SQL sem baixar todo o catálogo)
@@ -178,7 +178,7 @@ export const EstoqueTab: React.FC = () => {
         category: selectedCategory,
         department: selectedDepartment,
         sortBy,
-        onlyRuptures: mainTab === 'rupturas',
+        onlyRuptures: false,
       });
 
       if (controller.signal.aborted) return;
@@ -205,7 +205,7 @@ export const EstoqueTab: React.FC = () => {
     } finally {
       if (!controller.signal.aborted) setIsLoadingInitial(false);
     }
-  }, [activeLojaId, cacheKey, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy, mainTab, effectiveSupplierCode, nomeFornecedorPromotor, currentUser?.id, currentUser?.setor]);
+  }, [activeLojaId, cacheKey, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy, effectiveSupplierCode, nomeFornecedorPromotor, currentUser?.id, currentUser?.setor]);
 
   useEffect(() => {
     setStockItems([]);
@@ -260,7 +260,7 @@ export const EstoqueTab: React.FC = () => {
         deltaCursor.current = until;
       } finally { busy = false; }
     };
-    const timer = window.setInterval(() => { void refreshDelta(); }, 90_000);
+    const timer = window.setInterval(() => { void refreshDelta(); }, 90_000 + Math.floor(Math.random() * 30_000));
     return () => {
       deltaController.abort();
       window.clearInterval(timer);
@@ -290,7 +290,7 @@ export const EstoqueTab: React.FC = () => {
           category: selectedCategory,
           department: selectedDepartment,
           sortBy,
-          onlyRuptures: mainTab === 'rupturas',
+          onlyRuptures: false,
         });
 
       if (controller.signal.aborted) return;
@@ -325,7 +325,7 @@ export const EstoqueTab: React.FC = () => {
         if (!controller.signal.aborted) setIsLoadingMore(false);
       }
     }
-  }, [isLoadingInitial, hasMore, activeLojaId, page, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy, mainTab, cacheKey, effectiveSupplierCode, nomeFornecedorPromotor]);
+  }, [isLoadingInitial, hasMore, activeLojaId, page, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy, cacheKey, effectiveSupplierCode, nomeFornecedorPromotor]);
 
   // Observer do elemento sentinela no fim da lista
   const observerTargetRef = useRef<HTMLDivElement | null>(null);
