@@ -502,7 +502,10 @@ export async function registerPasskey(matriculaHint?: string): Promise<void> {
   }
 }
 
-export async function authenticateWithPasskey(matriculaHint?: string) {
+export async function authenticateWithPasskey(
+  matriculaHint?: string,
+  conditional?: { signal: AbortSignal; claim: () => void },
+) {
   if (!supportsPasskeys()) {
     throw new PasskeyError('UNSUPPORTED', 'Este dispositivo não oferece suporte a chaves de acesso.');
   }
@@ -541,7 +544,11 @@ export async function authenticateWithPasskey(matriculaHint?: string) {
 
   let credential: PublicKeyCredential | null;
   try {
-    credential = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null;
+    credential = (await navigator.credentials.get({
+      publicKey,
+      mediation: conditional ? 'conditional' : undefined,
+      signal: conditional?.signal,
+    })) as PublicKeyCredential | null;
   } catch (err) {
     throw mapWebAuthnError(err, 'get');
   }
@@ -550,6 +557,8 @@ export async function authenticateWithPasskey(matriculaHint?: string) {
     throw new PasskeyError('CANCELLED', 'Autenticação cancelada.');
   }
 
+  conditional?.signal.throwIfAborted();
+  conditional?.claim();
   const { token_hash } = await invoke('authenticate-verify', {
     credential: serializeAuthenticationCredential(credential),
   });

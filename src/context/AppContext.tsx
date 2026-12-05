@@ -1,3 +1,4 @@
+import { completeGoogleAuth } from '../services/googleAuth';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { 
   Product, 
@@ -52,7 +53,8 @@ import {
 } from '../utils/productMetaStore';
 import { saveValidityCount } from '../services/validityAudit';
 import { 
-  loginUser, 
+  loginUser,
+  loadAuthenticatedUser,
   logoutUser, 
   isSupabaseConfigured, 
   syncOfflineQueueToSupabase, 
@@ -131,7 +133,8 @@ interface AppContextType {
   isSaasAdmin: boolean;
   isGerente: boolean;
   login: (matricula: string, senha: string) => Promise<{ success: boolean; message?: string }>;
-  loginWithPasskey: (matriculaHint?: string) => Promise<{ success: boolean; message?: string; code?: PasskeyErrorCode }>;
+  loginWithGoogle: () => Promise<{ success: boolean; message?: string }>;
+  loginWithPasskey: (matriculaHint?: string, conditional?: { signal: AbortSignal; claim: () => void }) => Promise<{ success: boolean; message?: string; code?: PasskeyErrorCode }>;
   logout: (force?: boolean) => void;
   disconnectedMessage: string | null;
   clearDisconnectedMessage: () => void;
@@ -573,10 +576,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDisconnectedMessage(null);
     return finishLogin(await loginUser(matricula, senha));
   };
-  const loginWithPasskey = async (matriculaHint?: string) => {
+  const loginWithGoogle = async () => finishLogin(await loadAuthenticatedUser(await completeGoogleAuth()));
+
+  const loginWithPasskey = async (
+    matriculaHint?: string,
+    conditional?: { signal: AbortSignal; claim: () => void },
+  ) => {
     setDisconnectedMessage(null);
     try {
-      return finishLogin(await authenticateWithPasskey(matriculaHint) as LoginResult);
+      return finishLogin(await authenticateWithPasskey(matriculaHint, conditional) as LoginResult);
     } catch (error) {
       return {
         success: false,
@@ -2047,6 +2055,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isGerente,
         login,
         loginWithPasskey,
+        loginWithGoogle,
         logout,
         disconnectedMessage,
         clearDisconnectedMessage,
