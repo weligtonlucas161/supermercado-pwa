@@ -189,7 +189,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
               <input type="email" autoComplete="email" value={newEmail} onChange={e => setNewEmail(e.target.value)}
                 placeholder="seuemail@exemplo.com"
                 className="w-full px-3 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-              <p className="text-slate-500">Você pode deixar o e-mail em branco e concluir com a nova senha. A troca fica disponível em Ajustes.</p>
+              <p className="text-slate-500">Você pode deixar o e-mail em branco e concluir com a nova senha.</p>
             </div>
           )}
           {/* Nova Senha */}
