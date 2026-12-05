@@ -14,7 +14,8 @@ import { LoginScreen } from './components/auth/LoginScreen';
 import { InicioTab } from './components/tabs/InicioTab';
 
 import { PasskeyEnrollmentModal } from './components/auth/PasskeyEnrollmentModal';
-import { hasGoogleCallback, isCollectorDevice } from './services/googleAuth';
+import { completeGoogleAuth, hasGoogleCallback, isCollectorDevice, isGoogleRecoveryCallback } from './services/googleAuth';
+import { changeUserPassword, loadAuthenticatedUser } from './services/supabaseService';
 import { SecurityEnrollment } from './components/auth/SecurityEnrollment';
 import { FirstLoginPasswordModal } from './components/auth/FirstLoginPasswordModal';
 import { StoreChatModal } from './components/chat/StoreChatModal';
@@ -131,6 +132,14 @@ function AppContent() {
   const [justCompletedFirstLogin, setJustCompletedFirstLogin] = useState(false);
   const [googlePending, setGooglePending] = useState(hasGoogleCallback);
   const [googleError, setGoogleError] = useState('');
+  const [googleRecovery] = useState(isGoogleRecoveryCallback);
+  const [recoveryAccount, setRecoveryAccount] = useState<{ matricula: string; nome: string }>();
+  const [recoveryNotice, setRecoveryNotice] = useState('');
+
+  const closeRecovery = async () => {
+    await getDbClient()?.auth.signOut({ scope: 'local' });
+    setRecoveryAccount(undefined);
+  };
   const googleStarted = useRef(false);
   const showFirstLoginModal = Boolean(currentUser && currentUser.primeiro_login) && !isFirstLoginDismissed;
 
@@ -144,13 +153,21 @@ function AppContent() {
   useEffect(() => {
     if (!googlePending || googleStarted.current) return;
     googleStarted.current = true;
-    void loginWithGoogle()
+    const authenticate = async () => {
+      if (!googleRecovery) return loginWithGoogle();
+      const result = await loadAuthenticatedUser(await completeGoogleAuth());
+      if (result.success && result.user) setRecoveryAccount(result.user);
+      return result;
+    };
+    void authenticate()
       .then(result => {
-        if (!result.success) setGoogleError(result.message || 'Conta sem acesso ao SuperPWA.');
+        if (!result.success) setGoogleError(googleRecovery
+          ? 'Use a conta Google vinculada à sua matrícula ativa.'
+          : result.message || 'Conta sem acesso ao SuperPWA.');
       })
       .catch(error => setGoogleError(error instanceof Error ? error.message : 'Erro ao autenticar com Google.'))
       .finally(() => setGooglePending(false));
-  }, [googlePending, loginWithGoogle]);
+  }, [googlePending, googleRecovery, loginWithGoogle]);
 
   const handleFirstLoginPasswordChanged = async (newPassword: string, newEmail?: string) => {
     const res = await updateUserPassword(newPassword, newEmail);
@@ -218,8 +235,28 @@ function AppContent() {
   // 1. Se não estiver autenticado, exibe a tela de login
   if (googlePending) return <p role="status" className="p-6 text-center">Confirmando acesso com Google…</p>;
 
+  if (recoveryAccount) {
+    return (
+      <FirstLoginPasswordModal
+        isOpen
+        recovery
+        matricula={recoveryAccount.matricula}
+        userName={recoveryAccount.nome}
+        onPasswordChanged={async password => {
+          const result = await changeUserPassword(recoveryAccount.matricula, password);
+          if (result.success) {
+            await closeRecovery();
+            setRecoveryNotice('Senha redefinida. Entre com sua matrícula e a nova senha.');
+          }
+          return result;
+        }}
+        onClose={() => void closeRecovery()}
+      />
+    );
+  }
+
   if (!isAuthenticated) {
-    return <LoginScreen oauthError={googleError} />;
+    return <LoginScreen oauthError={googleError} recoveryNotice={recoveryNotice} />;
   }
 
 
@@ -315,7 +352,7 @@ function AppContent() {
 
     </div>
   );
-  if (!currentUser) return <LoginScreen oauthError={googleError} />;
+  if (!currentUser) return <LoginScreen oauthError={googleError} recoveryNotice={recoveryNotice} />;
   if (showFirstLoginModal) {
     return (
       <FirstLoginPasswordModal

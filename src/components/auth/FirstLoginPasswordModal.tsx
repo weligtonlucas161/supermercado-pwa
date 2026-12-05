@@ -17,6 +17,7 @@ interface FirstLoginPasswordModalProps {
   matricula: string;
   userName: string;
   isSaasAdmin?: boolean;
+  recovery?: boolean;
   onPasswordChanged: (newPassword: string, newEmail?: string) => Promise<{ success: boolean; message?: string }>;
   onClose?: () => void;
 }
@@ -26,6 +27,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
   matricula,
   userName,
   isSaasAdmin = false,
+  recovery = false,
   onPasswordChanged,
   onClose,
 }) => {
@@ -102,7 +104,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
       return;
     }
 
-    if (!isSaasAdmin && newEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail.trim())) {
+    if (!recovery && !isSaasAdmin && newEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail.trim())) {
       setErrorMessage('Informe um e-mail pessoal válido.');
       return;
     }
@@ -114,7 +116,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
 
     setIsLoading(true);
     try {
-      const result = await onPasswordChanged(newPassword, isSaasAdmin ? undefined : newEmail.trim() || undefined);
+      const result = await onPasswordChanged(newPassword, recovery || isSaasAdmin ? undefined : newEmail.trim() || undefined);
       if (!result.success) {
         setErrorMessage(result.message || 'Erro ao atualizar a senha. Tente novamente.');
       }
@@ -135,9 +137,11 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
       <div className="relative w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl p-6 sm:p-7 space-y-5">
         {onClose && (
           <button
+            type="button"
+            disabled={isLoading}
             onClick={onClose}
             className="absolute top-4 right-4 p-2 rounded-2xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-            title="Fechar (definir senha mais tarde)"
+            title={recovery ? "Cancelar recuperação" : "Fechar (definir senha mais tarde)"}
           >
             <X className="w-5 h-5" />
           </button>
@@ -155,13 +159,13 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
 
           <div>
             <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-              Primeiro Acesso ao Sistema
+              {recovery ? "Recuperação de acesso" : "Primeiro Acesso ao Sistema"}
             </span>
             <h3 className="text-lg font-black text-slate-900 dark:text-white mt-1.5">
-              Alteração Obrigatória de Senha
+              {recovery ? "Redefinir senha" : "Alteração Obrigatória de Senha"}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Olá, <strong>{userName}</strong> ({matricula}). Por motivos de segurança, defina sua nova senha pessoal antes de acessar.
+              Olá, <strong>{userName}</strong> ({matricula}). {recovery ? "Defina a nova senha para entrar com sua matrícula." : "Por motivos de segurança, defina sua nova senha pessoal antes de acessar."}
             </p>
           </div>
         </div>
@@ -177,7 +181,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
         {/* Formulário */}
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-          {!isSaasAdmin && (
+          {!recovery && !isSaasAdmin && (
             <div className="space-y-1.5">
               <label className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[11px] block">
                 E-mail pessoal (opcional)
@@ -203,6 +207,8 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
                 onChange={e => setNewPassword(e.target.value)}
                 placeholder="Crie sua nova senha segura"
                 required
+                maxLength={128}
+                autoComplete="new-password"
                 autoFocus
                 className="w-full pl-10 pr-11 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono font-medium transition"
               />
@@ -300,7 +306,7 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
             ) : (
               <>
                 <ShieldCheck className="w-4 h-4" />
-                <span>Salvar Nova Senha e Acessar</span>
+                <span>{recovery ? "Salvar nova senha" : "Salvar Nova Senha e Acessar"}</span>
                 <ArrowRight className="w-4 h-4" />
               </>
             )}
@@ -309,10 +315,11 @@ export const FirstLoginPasswordModal: React.FC<FirstLoginPasswordModalProps> = (
           {onClose && (
             <button
               type="button"
+              disabled={isLoading}
               onClick={onClose}
               className="w-full py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-xs transition cursor-pointer"
             >
-              Lembrar mais tarde (Fechar)
+              {recovery ? "Cancelar recuperação" : "Lembrar mais tarde (Fechar)"}
             </button>
           )}
         </form>

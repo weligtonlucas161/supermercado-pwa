@@ -23,7 +23,7 @@ export async function startGoogleAuth(link: boolean) {
     sessionStorage.setItem(GOOGLE_LINK_USER, data.user.id);
   }
 
-  sessionStorage.setItem(GOOGLE_REQUEST, link ? 'link' : 'login');
+  sessionStorage.setItem(GOOGLE_REQUEST, link ? 'link' : 'recovery');
   try {
     const { error } = link
       ? await auth.linkIdentity({ provider: 'google', options })
@@ -41,6 +41,10 @@ export function hasGoogleCallback() {
   const fragment = new URLSearchParams(url.hash.slice(1));
   return Boolean((url.searchParams.has('code') || url.searchParams.has('error') || fragment.has('error'))
     && sessionStorage.getItem(GOOGLE_REQUEST));
+}
+
+export function isGoogleRecoveryCallback() {
+  return hasGoogleCallback() && sessionStorage.getItem(GOOGLE_REQUEST) === 'recovery';
 }
 
 let callback: ReturnType<typeof exchangeGoogleCallback> | undefined;

@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { getDbClient } from '../../services/db/client';
 import {
   Lock,
   User,
@@ -18,51 +17,8 @@ import { PatchNotesModal } from '../modals/PatchNotesModal';
 import { TermsModal } from '../modals/TermsModal';
 import { sanitizeIdentifier } from '../../utils/security';
 
-export const LoginScreen: React.FC<{ oauthError?: string }> = ({ oauthError }) => {
+export const LoginScreen: React.FC<{ oauthError?: string; recoveryNotice?: string }> = ({ oauthError, recoveryNotice }) => {
   const { login, loginWithPasskey, darkMode, disconnectedMessage, clearDisconnectedMessage } = useApp();
-
-  const [recoveryOpen, setRecoveryOpen] = useState(false);
-  const [recoveryEmail, setRecoveryEmail] = useState('');
-  const [recoveryCode, setRecoveryCode] = useState('');
-  const [recoveryPassword, setRecoveryPassword] = useState('');
-  const [recoveryConfirm, setRecoveryConfirm] = useState('');
-  const [recoverySent, setRecoverySent] = useState(false);
-  const [recoveryBusy, setRecoveryBusy] = useState(false);
-  const [recoveryNotice, setRecoveryNotice] = useState('');
-  const recover = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (recoveryBusy) return;
-    const db = getDbClient();
-    if (!db) { setRecoveryNotice('Conexão indisponível.'); return; }
-    const email = recoveryEmail.trim().toLowerCase();
-    if (email.endsWith('@superpwa.app')) { setRecoveryNotice('Utilize seu e-mail pessoal cadastrado.'); return; }
-    if (recoverySent && (recoveryPassword.length < 12 || recoveryPassword !== recoveryConfirm)) {
-      setRecoveryNotice('Use pelo menos 12 caracteres e confirme a senha.'); return;
-    }
-    setRecoveryBusy(true);
-    try {
-      if (!recoverySent) {
-        const { error } = await db.auth.resetPasswordForEmail(email);
-        if (error) { setRecoveryNotice('Não foi possível solicitar o código. Aguarde e tente novamente.'); return; }
-        setRecoverySent(true);
-        setRecoveryNotice('Se o e-mail estiver cadastrado, você receberá um código de recuperação.');
-      } else {
-        const { data, error } = await db.auth.verifyOtp({ email, token: recoveryCode.trim(), type: 'recovery' });
-        if (error || !data.session) { setRecoveryNotice('Código inválido ou expirado. Solicite outro.'); return; }
-        try {
-          const result = await db.auth.updateUser({ password: recoveryPassword });
-          if (result.error) { setRecoverySent(false); setRecoveryNotice('Não foi possível alterar a senha. Solicite outro código.'); return; }
-          setRecoveryOpen(false);
-          setRecoverySent(false);
-          setRecoveryCode('');
-          setRecoveryPassword('');
-          setRecoveryConfirm('');
-          setErrorMessage('Senha redefinida. Entre com sua matrícula e a nova senha.');
-        } finally { await db.auth.signOut({ scope: 'local' }); }
-      }
-    } catch { setRecoveryNotice('Falha de comunicação. Tente novamente.'); }
-    finally { setRecoveryBusy(false); }
-  };
 
   const [matricula, setMatricula] = useState('');
   const [senha, setSenha] = useState('');
@@ -132,7 +88,7 @@ export const LoginScreen: React.FC<{ oauthError?: string }> = ({ oauthError }) =
     try {
       await startGoogleAuth(false);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Falha ao entrar com Google.');
+      setErrorMessage(error instanceof Error ? error.message : 'Não foi possível iniciar a recuperação com Google.');
       authBusy.current = false;
       setIsLoading(false);
     }
@@ -322,24 +278,12 @@ export const LoginScreen: React.FC<{ oauthError?: string }> = ({ oauthError }) =
             </button>
           </form>
 
-          <button type="button" disabled={isLoading || recoveryBusy} onClick={() => { setRecoveryOpen(!recoveryOpen); setRecoveryNotice(''); }} className="w-full text-xs font-bold text-emerald-600 underline">Esqueci minha senha</button>
-          {recoveryOpen && <form onSubmit={recover} className="space-y-2 rounded-xl border border-slate-300 dark:border-slate-700 p-3 text-xs">
-            <p>Informe o e-mail pessoal vinculado à sua matrícula.</p>
-            <input aria-label="E-mail cadastrado" type="email" required disabled={recoverySent || recoveryBusy} value={recoveryEmail} onChange={e => setRecoveryEmail(e.target.value)} placeholder="E-mail cadastrado" className="w-full rounded-lg border p-2 bg-transparent" />
-            {recoverySent && <>
-              <input aria-label="Código recebido" required inputMode="numeric" autoComplete="one-time-code" value={recoveryCode} onChange={e => setRecoveryCode(e.target.value)} placeholder="Código recebido" className="w-full rounded-lg border p-2 bg-transparent" />
-              <input aria-label="Nova senha" type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={recoveryPassword} onChange={e => setRecoveryPassword(e.target.value)} placeholder="Nova senha" className="w-full rounded-lg border p-2 bg-transparent" />
-              <input aria-label="Confirmar senha" type="password" required autoComplete="new-password" value={recoveryConfirm} onChange={e => setRecoveryConfirm(e.target.value)} placeholder="Confirme a senha" className="w-full rounded-lg border p-2 bg-transparent" />
-              <button type="button" disabled={recoveryBusy} onClick={() => { setRecoverySent(false); setRecoveryCode(''); }} className="underline">Solicitar outro código</button>
-            </>}
-            <button type="submit" disabled={recoveryBusy} className="w-full rounded-lg bg-emerald-700 text-white p-2 font-bold">{recoveryBusy ? 'Aguarde…' : recoverySent ? 'Redefinir senha' : 'Enviar código'}</button>
-            <p role="status">{recoveryNotice}</p>
-          </form>}
+          {recoveryNotice && <p role="status" className="text-center text-sm">{recoveryNotice}</p>}
 
           {!collector && (
             <button type="button" disabled={isLoading} onClick={() => void handleGoogle()}
               className="w-full min-h-[44px] rounded-2xl border border-slate-400 px-4 py-3 text-sm font-bold disabled:opacity-50">
-              Entrar com Google
+              Recuperar acesso
             </button>
           )}
         </div>
