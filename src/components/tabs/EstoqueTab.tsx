@@ -13,7 +13,8 @@ import {
   PackageX,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { Product, SETORES_DISPONIVEIS } from '../../types';
+import { Product } from '../../types';
+import { readValidityCounts, type ValidityCount } from '../../services/validityAudit';
 import { NewProductModal } from '../modals/NewProductModal';
 import { ImportSpreadsheetModal } from '../modals/ImportSpreadsheetModal';
 import { ProductDetailModal } from '../modals/ProductDetailModal';
@@ -28,9 +29,12 @@ import { getDbClient } from '../../services/db/client';
 import { autoClassifyProduct } from '../../utils/productCategorizer';
 import { loadProductMetaMap } from '../../utils/productMetaStore';
 
+const stockNameOrder = new Intl.Collator('pt-BR', { sensitivity: 'base', numeric: true });
+
 export const EstoqueTab: React.FC = () => {
   const {
     products,
+    validities,
     updateProductStock,
     toggleProductRebaixa,
     removeProduct,
@@ -46,7 +50,7 @@ export const EstoqueTab: React.FC = () => {
     operator,
     currentUser
   } = useApp();
-  type SortOption = 'default' | 'qtd-desc' | 'qtd-asc' | 'name-asc' | 'name-desc' | 'forn-asc';
+  type SortOption = 'default' | 'qtd-asc' | 'name-asc';
   type MainTab = 'estoque' | 'avarias' | 'rupturas';
 
   // =========================================================================
@@ -57,9 +61,6 @@ export const EstoqueTab: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const debouncedSearchTerm = useDebounce(searchTerm, 200);
 
-  const [selectedCategory, setSelectedCategory] = useState('all');
-  const [selectedBrand, setSelectedBrand] = useState('all');
-  const [selectedDepartment, setSelectedDepartment] = useState('all');
   const [sortBy, setSortBy] = useState<SortOption>('default');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSpreadsheetModalOpen, setIsSpreadsheetModalOpen] = useState(false);
@@ -123,9 +124,6 @@ export const EstoqueTab: React.FC = () => {
 
   // 1. Contagem leve de produtos em ruptura (vinda do resumo SQL sem baixar todo o catálogo)
   const ruptureCount = useMemo(() => dashboardSummary.ruptureCount || products.filter(p => p.stock <= p.minStock || p.stock === 0).length, [dashboardSummary.ruptureCount, products]);
-
-  // Categorias disponíveis
-  const categories = ['all', ...SETORES_DISPONIVEIS];
 
   // Catálogo único por usuário/loja/escopo. RLS continua sendo a autoridade.
   const allowed = useCallback((p: Product) =>
@@ -238,23 +236,66 @@ export const EstoqueTab: React.FC = () => {
     };
   }, [loadInitialData]);
 
-  const searchIndex = useMemo(() => catalog.map(p => ({ p, compiled: compileSearchEntry(p) })), [catalog]);
+  const validityScope = JSON.stringify([activeLojaId, currentUser?.id, currentUser?.setor, currentUser?.cargo]);
+  const [conferredValidity, setConferredValidity] = useState<{ scope: string; rows: ValidityCount[] } | null>(null);
+
+  useEffect(() => {
+    if (!activeLojaId || !currentUser?.id) return;
+    let active = true;
+    void readValidityCounts(activeLojaId)
+      .then(rows => {
+        if (active) setConferredValidity({ scope: validityScope, rows });
+      })
+      .catch(error => console.warn('Falha ao carregar validades conferidas do estoque:', error));
+    return () => { active = false; };
+  }, [activeLojaId, currentUser?.id, validityScope]);
+
+  const nearestExpiry = useMemo(() => {
+    const dates = new Map<string, number>();
+    const include = (id: string, value?: string) => {
+      const date = Date.parse(value?.slice(0, 10) ?? '');
+      if (Number.isFinite(date) && date < (dates.get(id) ?? Infinity)) dates.set(id, date);
+    };
+    for (const product of catalog) {
+      include(product.id, product.data_vencimento);
+      include(product.id, product.expirationDate);
+    }
+    for (const validity of validities) {
+      if (validity.productId && validity.quantity > 0 && !validity.autoAvariaProcessed) {
+        include(validity.productId, validity.dueDate);
+      }
+    }
+    if (conferredValidity?.scope === validityScope) {
+      for (const row of conferredValidity.rows) {
+        if (row.quantity > 0) include(row.product_id, row.expires_on);
+      }
+    }
+    return dates;
+  }, [catalog, validities, conferredValidity, validityScope]);
+
+  const searchIndex = useMemo(
+    () => catalog.filter(allowed).map(p => ({ p, compiled: compileSearchEntry(p) })),
+    [catalog, allowed],
+  );
   const ranked = useMemo(() => {
     const term = debouncedSearchTerm.trim();
-    const entries = searchIndex.filter(({p}) => (selectedCategory === 'all' || p.category === selectedCategory) &&
-      (selectedDepartment === 'all' || (p.department || 'Outros') === selectedDepartment))
-      .map(({p, compiled}) => ({ p, score: term ? scoreProductSearchMatch(p, term, compiled) : 1 })).filter(e => e.score > 0);
-    entries.sort((a,b) => {
-      if (sortBy === 'qtd-desc') return b.p.stock - a.p.stock;
-      if (sortBy === 'qtd-asc') return a.p.stock - b.p.stock;
-      if (sortBy === 'name-asc') return a.p.name.localeCompare(b.p.name, 'pt-BR');
-      if (sortBy === 'name-desc') return b.p.name.localeCompare(a.p.name, 'pt-BR');
-      if (sortBy === 'forn-asc') return (a.p.supplierCode || '').localeCompare(b.p.supplierCode || '', 'pt-BR');
-      return term ? b.score - a.score : (b.p.lastUpdated || '').localeCompare(a.p.lastUpdated || '');
+    const entries = searchIndex
+      .filter(({ p, compiled }) => !term || scoreProductSearchMatch(p, term, compiled) > 0)
+      .map(({ p }) => p);
+    const compareName = (a: Product, b: Product) => stockNameOrder.compare(a.name, b.name);
+    const compareStock = (a: Product, b: Product) => a.stock - b.stock || compareName(a, b);
+    if (sortBy === 'name-asc') return entries.sort(compareName);
+    if (sortBy === 'qtd-asc') return entries.sort(compareStock);
+    return entries.sort((a, b) => {
+      const aExpiry = nearestExpiry.get(a.id) ?? Infinity;
+      const bExpiry = nearestExpiry.get(b.id) ?? Infinity;
+      if (aExpiry !== bExpiry) return aExpiry - bExpiry;
+      const aRupture = a.stock <= a.minStock || a.stock === 0;
+      const bRupture = b.stock <= b.minStock || b.stock === 0;
+      return Number(bRupture) - Number(aRupture) || compareStock(a, b);
     });
-    return entries.map(e => e.p);
-  }, [searchIndex, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy]);
-  useEffect(() => setPage(0), [debouncedSearchTerm, selectedCategory, selectedDepartment, selectedBrand, sortBy]);
+  }, [searchIndex, debouncedSearchTerm, nearestExpiry, sortBy]);
+  useEffect(() => setPage(0), [debouncedSearchTerm, sortBy]);
   const totalCount = ranked.length;
   const stockItems = useMemo(() => ranked.slice(0, (page + 1) * 50), [ranked, page]);
   const hasMore = stockItems.length < totalCount;
@@ -336,7 +377,7 @@ export const EstoqueTab: React.FC = () => {
   useEffect(() => { classificationCache.current.clear(); }, [activeLojaId]);
   const enrichedStockItems = useMemo(() => {
     const metaMap = activeLojaId ? loadProductMetaMap(activeLojaId) : {};
-    return ranked.map(item => {
+    return stockItems.map(item => {
       const meta = metaMap[item.id];
       const key = JSON.stringify([item.name, meta?.department || item.department, meta?.brand || item.brand]);
       let classified = classificationCache.current.get(key);
@@ -361,37 +402,8 @@ export const EstoqueTab: React.FC = () => {
         department: meta?.department || item.department || classified.department,
       };
     });
-  }, [ranked, activeLojaId]);
+  }, [stockItems, activeLojaId]);
 
-  const detectedBrands = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const p of enrichedStockItems) {
-      const b = p.brand || 'Outras Marcas';
-      counts.set(b, (counts.get(b) || 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([brand, count]) => ({ brand, count }));
-  }, [enrichedStockItems]);
-
-  const detectedDepartments = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const p of enrichedStockItems) {
-      const d = p.department || 'Outros';
-      counts.set(d, (counts.get(d) || 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([department, count]) => ({ department, count }));
-  }, [enrichedStockItems]);
-
-  const filteredStockItems = useMemo(() => {
-    return enrichedStockItems.filter(p => {
-      if (selectedBrand !== 'all' && (p.brand || 'Outras Marcas') !== selectedBrand) return false;
-      if (selectedDepartment !== 'all' && (p.department || 'Outros') !== selectedDepartment) return false;
-      return true;
-    }).slice(0, (page + 1) * 50);
-  }, [enrichedStockItems, selectedBrand, selectedDepartment, page]);
 
   return (
     <div className="space-y-4">
@@ -563,6 +575,7 @@ export const EstoqueTab: React.FC = () => {
           {/* Seletor de Ordenação */}
           <div className="relative flex-1 sm:flex-initial">
             <select
+              aria-label="Ordenação do estoque"
               value={sortBy}
               onChange={e => setSortBy(e.target.value as SortOption)}
               className={`w-full sm:w-auto px-3.5 py-2.5 rounded-2xl text-xs font-bold border transition focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer ${
@@ -571,12 +584,9 @@ export const EstoqueTab: React.FC = () => {
                   : 'bg-white dark:bg-slate-900 border-slate-200 text-slate-700'
               }`}
             >
-              <option value="default">Padrão (Recentes)</option>
-              <option value="qtd-desc">Maior Quantidade → Menor</option>
-              <option value="qtd-asc">Menor Quantidade → Maior</option>
-              <option value="name-asc">Nome (A-Z)</option>
-              <option value="name-desc">Nome (Z-A)</option>
-              <option value="forn-asc">Código de Fornecedor</option>
+              <option value="default">Padrão · Validade e ruptura</option>
+              <option value="name-asc">Nome (A–Z)</option>
+              <option value="qtd-asc">Estoque do menor para o maior</option>
             </select>
           </div>
 
@@ -594,57 +604,6 @@ export const EstoqueTab: React.FC = () => {
           </button>
         </div>
       </div>
-
-          {/* Setores e Filtros Automáticos por Marca & Categoria */}
-          <div className="space-y-2">
-            <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-              {categories.map(cat => (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${
-                    selectedCategory === cat
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : darkMode
-                      ? 'bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-750'
-                      : 'bg-white dark:bg-slate-900 text-slate-600 border border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {cat === 'all' ? 'Todos Setores' : cat}
-                </button>
-              ))}
-            </div>
-
-            {(detectedBrands.length > 0 || detectedDepartments.length > 0) && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <select
-                  value={selectedBrand}
-                  onChange={e => setSelectedBrand(e.target.value)}
-                  className="px-3.5 py-2 rounded-2xl text-xs font-semibold border border-slate-200 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
-                >
-                  <option value="all">Todas as Marcas (Auto · {detectedBrands.length})</option>
-                  {detectedBrands.map(({ brand, count }) => (
-                    <option key={brand} value={brand}>
-                      Marca: {brand} ({count})
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={selectedDepartment}
-                  onChange={e => setSelectedDepartment(e.target.value)}
-                  className="px-3.5 py-2 rounded-2xl text-xs font-semibold border border-slate-200 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
-                >
-                  <option value="all">Todas as Categorias (Auto · {detectedDepartments.length})</option>
-                  {detectedDepartments.map(({ department, count }) => (
-                    <option key={department} value={department}>
-                      Categoria: {department} ({count})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
 
           {/* Cards de Produtos com Suporte a Rolagem Contínua (50 itens por bloco), Press/Long-Press e Swipe */}
           <div className="space-y-2.5">
@@ -667,15 +626,15 @@ export const EstoqueTab: React.FC = () => {
                   Carregando apenas os produtos necessários.
                 </p>
               </div>
-            ) : filteredStockItems.length === 0 && stockError ? null : filteredStockItems.length === 0 ? (
+            ) : enrichedStockItems.length === 0 && stockError ? null : enrichedStockItems.length === 0 ? (
               <div className="text-center py-12 rounded-3xl border border-dashed border-slate-200 dark:border-slate-800">
                 <Package className="w-8 h-8 text-slate-400 mx-auto mb-2" />
                 <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Nenhum produto encontrado</p>
-                <p className="text-[11px] text-slate-400 mt-0.5">Tente alterar os filtros de marca, categoria ou busca.</p>
+                <p className="text-[11px] text-slate-400 mt-0.5">Tente buscar por outro nome ou código.</p>
               </div>
             ) : (
               <>
-                {filteredStockItems.map(product => (
+                {enrichedStockItems.map(product => (
                   <div key={product.id} style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 140px' }}>
                   <ProductCard
                     key={product.id}
