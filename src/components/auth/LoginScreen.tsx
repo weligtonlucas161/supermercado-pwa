@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getDbClient } from '../../services/db/client';
 import {
   Lock,
@@ -10,28 +10,15 @@ import {
   Sparkles,
   FileText,
   Building2,
-  Fingerprint,
-  ExternalLink,
-  Link2,
-  X,
 } from 'lucide-react';
-import {
-  clearLastPasskeyMatricula,
-  getPasskeyDeviceInfo,
-  isEmbeddedIframe,
-  PasskeyDeviceInfo,
-  PasskeyError,
-  PUBLIC_PASSKEY_APP_URL,
-  setPendingPasskeyLink,
-  supportsPasskeys,
-  supportsPlatformDeviceUnlock,
-} from '../../services/passkeyService';
+import { supportsPasskeys } from '../../services/passkeyService';
+import { isCollectorDevice, startGoogleAuth } from '../../services/googleAuth';
 import { useApp } from '../../context/AppContext';
 import { PatchNotesModal } from '../modals/PatchNotesModal';
 import { TermsModal } from '../modals/TermsModal';
-import { sanitizeIdentifier, validateSafeHttpUrl } from '../../utils/security';
+import { sanitizeIdentifier } from '../../utils/security';
 
-export const LoginScreen: React.FC = () => {
+export const LoginScreen: React.FC<{ oauthError?: string }> = ({ oauthError }) => {
   const { login, loginWithPasskey, darkMode, disconnectedMessage, clearDisconnectedMessage } = useApp();
 
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -82,110 +69,73 @@ export const LoginScreen: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [externalHintMode, setExternalHintMode] = useState<'none' | 'current' | 'official'>('none');
-
-  const [platformUnlockAvailable, setPlatformUnlockAvailable] = useState(false);
-  const [linkedDevice, setLinkedDevice] = useState<PasskeyDeviceInfo | null>(() => getPasskeyDeviceInfo());
-  const [linkPasskeyOnLogin, setLinkPasskeyOnLogin] = useState(false);
-
-  // Modais auxiliares
   const [showPatchNotes, setShowPatchNotes] = useState(false);
   const [showTerms, setShowTerms] = useState(false);
+  const conditional = useRef<AbortController | null>(null);
+  const authBusy = useRef(false);
+  const collector = isCollectorDevice();
+  const passkeyLogin = useRef(loginWithPasskey);
+  passkeyLogin.current = loginWithPasskey;
 
   useEffect(() => {
-    let active = true;
-    void supportsPlatformDeviceUnlock().then(available => {
-      if (active) setPlatformUnlockAvailable(available);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (collector || !supportsPasskeys() || !PublicKeyCredential.isConditionalMediationAvailable) return;
+    const controller = new AbortController();
+    conditional.current = controller;
+    void (async () => {
+      if (!await PublicKeyCredential.isConditionalMediationAvailable() || controller.signal.aborted) return;
+      await passkeyLogin.current(undefined, {
+        signal: controller.signal,
+        claim: () => {
+          authBusy.current = true;
+          setIsLoading(true);
+        },
+      });
+      if (controller.signal.aborted) return;
+      authBusy.current = false;
+      setIsLoading(false);
+    })().catch(() => {});
+    return () => controller.abort();
+  }, [collector]);
 
-  // Detecção dinâmica de Administrador SaaS para mudar detalhes visuais para vermelho
   const cleanMat = matricula.trim().toLowerCase();
   const isSaasAdminLogin = cleanMat === '@200309' || cleanMat === '200309' || cleanMat === '111111';
-  const passkeySupported = supportsPasskeys();
-  const safeExternalUrl =
-    typeof window !== 'undefined' ? validateSafeHttpUrl(window.location.href) : null;
-  const safeOfficialUrl = validateSafeHttpUrl(PUBLIC_PASSKEY_APP_URL);
-  const inIframe = isEmbeddedIframe();
-  const externalHintHref =
-    externalHintMode === 'official'
-      ? safeOfficialUrl
-      : externalHintMode === 'current'
-        ? safeExternalUrl
-        : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (authBusy.current) return;
     const cleanMatricula = sanitizeIdentifier(matricula, 64);
     if (!cleanMatricula || !senha.trim()) {
       setErrorMessage('Por favor, preencha uma matrícula válida e a senha de acesso.');
       return;
     }
-
+    conditional.current?.abort();
+    authBusy.current = true;
     setIsLoading(true);
     setErrorMessage(null);
-    setExternalHintMode('none');
-    setPendingPasskeyLink(linkPasskeyOnLogin && platformUnlockAvailable);
-
     try {
       const result = await login(cleanMatricula, senha);
-      if (!result.success) {
-        setPendingPasskeyLink(false);
-        setErrorMessage(result.message || 'Credenciais inválidas. Verifique os dados digitados.');
-      }
+      if (!result.success) setErrorMessage(result.message || 'Credenciais inválidas.');
     } catch {
-      setPendingPasskeyLink(false);
       setErrorMessage('Erro de conexão ao validar usuário. Tente novamente.');
     } finally {
+      authBusy.current = false;
       setIsLoading(false);
     }
   };
 
-  const handlePasskeySignIn = async (hint?: string) => {
+  const handleGoogle = async () => {
+    if (authBusy.current) return;
+    conditional.current?.abort();
+    authBusy.current = true;
     setIsLoading(true);
     setErrorMessage(null);
-    setExternalHintMode('none');
-
     try {
-      const result = await loginWithPasskey(hint || undefined);
-      if (!result.success) {
-        const msg = result.message || 'Não foi possível entrar com a chave de acesso.';
-        setErrorMessage(msg);
-        if (result.code === 'NO_CREDENTIAL') {
-          setLinkPasskeyOnLogin(true);
-        }
-        if (result.code === 'ORIGIN_NOT_AUTHORIZED' || result.code === 'RP_ID_MISMATCH') {
-          setExternalHintMode('official');
-        } else if (inIframe && result.code === 'IFRAME_BLOCKED') {
-          setExternalHintMode('current');
-        }
-      }
-    } catch (err) {
-      if (err instanceof PasskeyError) {
-        setErrorMessage(err.message);
-        if (err.code === 'NO_CREDENTIAL') {
-          setLinkPasskeyOnLogin(true);
-        }
-        if (err.code === 'ORIGIN_NOT_AUTHORIZED' || err.code === 'RP_ID_MISMATCH') {
-          setExternalHintMode('official');
-        } else if (inIframe && err.code === 'IFRAME_BLOCKED') {
-          setExternalHintMode('current');
-        }
-      } else {
-        setErrorMessage('Não foi possível entrar com a chave de acesso.');
-      }
-    } finally {
+      await startGoogleAuth(false);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Falha ao entrar com Google.');
+      authBusy.current = false;
       setIsLoading(false);
     }
-  };
-
-  const handleUnlinkDeviceShortcut = () => {
-    clearLastPasskeyMatricula();
-    setLinkedDevice(null);
-    setErrorMessage(null);
   };
 
   return (
@@ -250,51 +200,10 @@ export const LoginScreen: React.FC = () => {
               <p className="text-xs [@media(max-height:700px)]:text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                 {isSaasAdminLogin
                   ? 'Acesso Master: Painel de Gestão de Lojas e Servidor'
-                  : 'Acesse o painel operacional com matrícula, senha ou chave do aparelho'}
+                  : 'Acesse o painel operacional'}
               </p>
             </div>
           </div>
-
-          {/* Card de Acesso Rápido quando há Chave Vinculada neste aparelho */}
-          {passkeySupported && linkedDevice && (
-            <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                    <Fingerprint className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
-                      Chave vinculada neste aparelho
-                    </p>
-                    <p className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate font-mono">
-                      Matrícula: {linkedDevice.matricula}
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleUnlinkDeviceShortcut}
-                  title="Remover atalho desta matrícula neste aparelho"
-                  aria-label="Desvincular atalho"
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-white/60 dark:hover:bg-slate-800 transition cursor-pointer shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                disabled={isLoading}
-                onClick={() => void handlePasskeySignIn(linkedDevice.matricula)}
-                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs sm:text-sm shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
-              >
-                <Fingerprint className="w-4 h-4 shrink-0" />
-                <span>{isLoading ? 'Validando desbloqueio...' : `Desbloquear e Entrar (${linkedDevice.matricula})`}</span>
-              </button>
-            </div>
-          )}
 
           {/* Feedback de Desconexão por Desligamento da Empresa */}
           {disconnectedMessage && (
@@ -315,30 +224,15 @@ export const LoginScreen: React.FC = () => {
           )}
 
           {/* Feedback de Erro */}
-          {errorMessage && (
+          {(errorMessage || oauthError) && (
             <div
               role="alert"
               className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:text-rose-300 text-xs space-y-2 animate-in slide-in-from-top-2 duration-150"
             >
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-500 mt-0.5" />
-                <span className="leading-relaxed">{errorMessage}</span>
+                <span className="leading-relaxed">{errorMessage || oauthError}</span>
               </div>
-              {externalHintHref && (
-                <a
-                  href={externalHintHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline pl-6"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>
-                    {externalHintMode === 'official'
-                      ? 'Abrir aplicativo no domínio autorizado'
-                      : 'Abrir aplicativo em uma nova aba'}
-                  </span>
-                </a>
-              )}
             </div>
           )}
 
@@ -359,10 +253,10 @@ export const LoginScreen: React.FC = () => {
                   onChange={e => setMatricula(e.target.value.toUpperCase())}
                   placeholder="DIGITE SUA MATRÍCULA (EX: OPERADOR, ADMIN OU @200309)"
                   required
-                  autoFocus={!linkedDevice}
+                  autoFocus
                   autoCapitalize="characters"
                   autoCorrect="off"
-                  autoComplete="username webauthn"
+                  autoComplete={collector ? "username" : "username webauthn"}
                   spellCheck={false}
                   maxLength={64}
                   className={`w-full pl-10 pr-4 py-3 rounded-2xl border bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none font-medium uppercase transition ${
@@ -407,28 +301,6 @@ export const LoginScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* Opção para vincular chave de acesso logo após entrar */}
-            {passkeySupported && platformUnlockAvailable && (
-              <label
-                className={`flex items-center gap-2.5 p-2.5 rounded-2xl border cursor-pointer transition select-none min-h-[44px] ${
-                  linkPasskeyOnLogin
-                    ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
-                    : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 hover:border-emerald-500/30'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={linkPasskeyOnLogin}
-                  onChange={e => setLinkPasskeyOnLogin(e.target.checked)}
-                  className="w-4 h-4 rounded accent-emerald-600 shrink-0 cursor-pointer"
-                />
-                <Link2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span className="text-[11px] font-bold leading-snug">
-                  Vincular chave de acesso (digital, rosto ou PIN) deste aparelho após entrar
-                </span>
-              </label>
-            )}
-
             {/* Botão de Entrar */}
             <button
               type="submit"
@@ -464,24 +336,11 @@ export const LoginScreen: React.FC = () => {
             <p role="status">{recoveryNotice}</p>
           </form>}
 
-          {/* Botão secundário para entrar com chave de acesso (quando ainda não há atalho salvo no aparelho ou para outra conta) */}
-          {passkeySupported && !linkedDevice && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-                <span>ou acesso biométrico</span>
-                <span className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
-              </div>
-              <button
-                type="button"
-                disabled={isLoading}
-                onClick={() => void handlePasskeySignIn(sanitizeIdentifier(matricula, 64) || undefined)}
-                className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/5 hover:bg-emerald-500/10 px-4 py-3 font-bold text-xs sm:text-sm text-emerald-700 dark:text-emerald-300 transition cursor-pointer disabled:opacity-50"
-              >
-                <Fingerprint className="w-5 h-5 shrink-0" />
-                <span>Entrar com chave de acesso (Desbloqueio do Aparelho)</span>
-              </button>
-            </div>
+          {!collector && (
+            <button type="button" disabled={isLoading} onClick={() => void handleGoogle()}
+              className="w-full min-h-[44px] rounded-2xl border border-slate-400 px-4 py-3 text-sm font-bold disabled:opacity-50">
+              Entrar com Google
+            </button>
           )}
         </div>
       </div>
