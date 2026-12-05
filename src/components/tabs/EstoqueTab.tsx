@@ -23,7 +23,7 @@ import { ProductCard } from '../common/ProductCard';
 import { useDebounce } from '../../hooks/useDebounce';
 import { getEncryptedCache, setEncryptedCache, invalidateStockCache } from '../../utils/encryptedCache';
 import { fetchProductsByIdsFromSupabase, invalidateStoreSearchIndex, mapProductRow } from '../../services/supabaseService';
-import { scoreProductSearchMatch } from '../../utils/productSearch';
+import { compileSearchEntry, scoreProductSearchMatch } from '../../utils/productSearch';
 import { getDbClient } from '../../services/db/client';
 import { autoClassifyProduct } from '../../utils/productCategorizer';
 import { loadProductMetaMap } from '../../utils/productMetaStore';
@@ -122,7 +122,7 @@ export const EstoqueTab: React.FC = () => {
   ])}`;
 
   // 1. Contagem leve de produtos em ruptura (vinda do resumo SQL sem baixar todo o catálogo)
-  const ruptureCount = dashboardSummary.ruptureCount || products.filter(p => p.stock <= p.minStock || p.stock === 0).length;
+  const ruptureCount = useMemo(() => dashboardSummary.ruptureCount || products.filter(p => p.stock <= p.minStock || p.stock === 0).length, [dashboardSummary.ruptureCount, products]);
 
   // Categorias disponíveis
   const categories = ['all', ...SETORES_DISPONIVEIS];
@@ -238,11 +238,12 @@ export const EstoqueTab: React.FC = () => {
     };
   }, [loadInitialData]);
 
+  const searchIndex = useMemo(() => catalog.map(p => ({ p, compiled: compileSearchEntry(p) })), [catalog]);
   const ranked = useMemo(() => {
     const term = debouncedSearchTerm.trim();
-    const entries = catalog.filter(p => (selectedCategory === 'all' || p.category === selectedCategory) &&
+    const entries = searchIndex.filter(({p}) => (selectedCategory === 'all' || p.category === selectedCategory) &&
       (selectedDepartment === 'all' || (p.department || 'Outros') === selectedDepartment))
-      .map(p => ({ p, score: term ? scoreProductSearchMatch(p, term) : 1 })).filter(e => e.score > 0);
+      .map(({p, compiled}) => ({ p, score: term ? scoreProductSearchMatch(p, term, compiled) : 1 })).filter(e => e.score > 0);
     entries.sort((a,b) => {
       if (sortBy === 'qtd-desc') return b.p.stock - a.p.stock;
       if (sortBy === 'qtd-asc') return a.p.stock - b.p.stock;
@@ -252,7 +253,7 @@ export const EstoqueTab: React.FC = () => {
       return term ? b.score - a.score : (b.p.lastUpdated || '').localeCompare(a.p.lastUpdated || '');
     });
     return entries.map(e => e.p);
-  }, [catalog, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy]);
+  }, [searchIndex, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy]);
   useEffect(() => setPage(0), [debouncedSearchTerm, selectedCategory, selectedDepartment, selectedBrand, sortBy]);
   const totalCount = ranked.length;
   const stockItems = useMemo(() => ranked.slice(0, (page + 1) * 50), [ranked, page]);
@@ -331,15 +332,19 @@ export const EstoqueTab: React.FC = () => {
   };
 
   // Classificação automática de marca e categoria comercial + hidratação de preços salvos
+  const classificationCache = useRef(new Map<string, ReturnType<typeof autoClassifyProduct>>());
+  useEffect(() => { classificationCache.current.clear(); }, [activeLojaId]);
   const enrichedStockItems = useMemo(() => {
     const metaMap = activeLojaId ? loadProductMetaMap(activeLojaId) : {};
     return ranked.map(item => {
       const meta = metaMap[item.id];
-      const classified = autoClassifyProduct(
-        item.name,
-        meta?.department || item.department,
-        meta?.brand || item.brand
-      );
+      const key = JSON.stringify([item.name, meta?.department || item.department, meta?.brand || item.brand]);
+      let classified = classificationCache.current.get(key);
+      if (!classified) {
+        classified = autoClassifyProduct(item.name, meta?.department || item.department, meta?.brand || item.brand);
+        if (classificationCache.current.size >= 20000) classificationCache.current.clear();
+        classificationCache.current.set(key, classified);
+      }
       return {
         ...item,
         price: typeof meta?.price === 'number' && meta.price >= 0 ? meta.price : item.price,
@@ -389,7 +394,7 @@ export const EstoqueTab: React.FC = () => {
   }, [enrichedStockItems, selectedBrand, selectedDepartment, page]);
 
   return (
-    <div className="space-y-4 animate-in fade-in duration-300">
+    <div className="space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
         <div>
