@@ -1,4 +1,3 @@
-import { isCollectorDevice } from '../../services/googleAuth';
 import { requestAccountEmailChange } from '../../services/supabaseService';
 import React, { useState, useEffect } from 'react';
 import { 
@@ -123,7 +122,7 @@ export const ConfiguracoesTab: React.FC = () => {
   }, [currentUser?.id]);
 
   const handleRegisterPasskey = async () => {
-    if (isCollectorDevice() || passkeyBusy || passkeySupport !== 'available') return;
+    if (passkeyBusy || passkeySupport !== 'available') return;
     setPasskeyBusy(true);
     setPasskeyNotice(null);
     try {
@@ -401,7 +400,7 @@ export const ConfiguracoesTab: React.FC = () => {
 
           <button
             type="button"
-            disabled={isCollectorDevice() || passkeySupport !== 'available' || passkeyBusy}
+            disabled={passkeySupport !== 'available' || passkeyBusy}
             onClick={() => void handleRegisterPasskey()}
             className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm shadow-emerald-600/20 flex items-center gap-2 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >

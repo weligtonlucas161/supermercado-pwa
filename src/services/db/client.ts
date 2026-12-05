@@ -172,7 +172,7 @@ function buildClient(url: string, key: string): SupabaseClient {
       persistSession: true,
       autoRefreshToken: true,
       detectSessionInUrl: false,
-      flowType: 'pkce',
+      flowType: 'implicit',
     },
     global: {
       fetch: resilientFetch as typeof fetch,

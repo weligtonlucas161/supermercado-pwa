@@ -14,8 +14,7 @@ import { LoginScreen } from './components/auth/LoginScreen';
 import { InicioTab } from './components/tabs/InicioTab';
 
 import { PasskeyEnrollmentModal } from './components/auth/PasskeyEnrollmentModal';
-import { hasGoogleCallback, isCollectorDevice } from './services/googleAuth';
-import { SecurityEnrollment } from './components/auth/SecurityEnrollment';
+import { consumePendingPasskeyLink } from './services/passkeyService';
 import { FirstLoginPasswordModal } from './components/auth/FirstLoginPasswordModal';
 import { StoreChatModal } from './components/chat/StoreChatModal';
 
@@ -35,8 +34,7 @@ function AppContent() {
     darkMode, 
     effectiveOnline, 
     isAuthenticated, 
-    isSaasAdmin,
-    loginWithGoogle,
+    isSaasAdmin, 
     currentUser, 
     operator,
     updateUserPassword,
@@ -129,28 +127,20 @@ function AppContent() {
   // Modal de Alteração de Senha no Primeiro Login com opção de fechar
   const [isFirstLoginDismissed, setIsFirstLoginDismissed] = useState(false);
   const [justCompletedFirstLogin, setJustCompletedFirstLogin] = useState(false);
-  const [googlePending, setGooglePending] = useState(hasGoogleCallback);
-  const [googleError, setGoogleError] = useState('');
-  const googleStarted = useRef(false);
+  const [requestedPasskeyLink, setRequestedPasskeyLink] = useState(false);
   const showFirstLoginModal = Boolean(currentUser && currentUser.primeiro_login) && !isFirstLoginDismissed;
 
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (isAuthenticated && currentUser) {
+      if (consumePendingPasskeyLink()) {
+        setRequestedPasskeyLink(true);
+      }
+    } else {
+      setRequestedPasskeyLink(false);
       setJustCompletedFirstLogin(false);
       setIsFirstLoginDismissed(false);
     }
   }, [isAuthenticated, currentUser?.id]);
-
-  useEffect(() => {
-    if (!googlePending || googleStarted.current) return;
-    googleStarted.current = true;
-    void loginWithGoogle()
-      .then(result => {
-        if (!result.success) setGoogleError(result.message || 'Conta sem acesso ao SuperPWA.');
-      })
-      .catch(error => setGoogleError(error instanceof Error ? error.message : 'Erro ao autenticar com Google.'))
-      .finally(() => setGooglePending(false));
-  }, [googlePending, loginWithGoogle]);
 
   const handleFirstLoginPasswordChanged = async (newPassword: string, newEmail?: string) => {
     const res = await updateUserPassword(newPassword, newEmail);
@@ -216,10 +206,8 @@ function AppContent() {
   }, [isAuthenticated, currentUser?.id, currentUser?.loja_id]);
 
   // 1. Se não estiver autenticado, exibe a tela de login
-  if (googlePending) return <p role="status" className="p-6 text-center">Confirmando acesso com Google…</p>;
-
   if (!isAuthenticated) {
-    return <LoginScreen oauthError={googleError} />;
+    return <LoginScreen />;
   }
 
 
@@ -230,15 +218,17 @@ function AppContent() {
         <Suspense fallback={screenLoading}>
           <AdminSaasScreen />
         </Suspense>
-        {currentUser && !isCollectorDevice() && (
+        {currentUser && (
           <PasskeyEnrollmentModal
             userId={currentUser.id}
             matricula={currentUser.matricula}
             userName={currentUser.nome}
             firstLogin={Boolean(currentUser.primeiro_login)}
             justCompletedFirstLogin={justCompletedFirstLogin}
+            forcePrompt={requestedPasskeyLink}
             onPromptHandled={() => {
               setJustCompletedFirstLogin(false);
+              setRequestedPasskeyLink(false);
             }}
           />
         )}
@@ -257,7 +247,7 @@ function AppContent() {
   }
 
   // 3. Painel Operacional da Loja (Operadores e Gerentes de Loja)
-  const operationalPanel = (
+  return (
     <div
       className={`min-h-screen flex flex-col font-sans transition-colors duration-200 overflow-x-hidden ${
         darkMode ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-slate-800'
@@ -313,26 +303,32 @@ function AppContent() {
       {/* Modal Global de Chat Operacional da Loja e Canal de Líderes */}
       <StoreChatModal />
 
+      {currentUser && (
+        <PasskeyEnrollmentModal
+          userId={currentUser.id}
+          matricula={currentUser.matricula}
+          userName={currentUser.nome}
+          firstLogin={Boolean(currentUser.primeiro_login)}
+          justCompletedFirstLogin={justCompletedFirstLogin}
+          forcePrompt={requestedPasskeyLink}
+          onPromptHandled={() => {
+            setJustCompletedFirstLogin(false);
+            setRequestedPasskeyLink(false);
+          }}
+        />
+      )}
+      {/* Modal de Alteração de Senha no Primeiro Login */}
+      {showFirstLoginModal && (
+        <FirstLoginPasswordModal
+          isOpen={true}
+          matricula={currentUser?.matricula || ''}
+          userName={currentUser?.nome || 'Usuário'}
+          isSaasAdmin={false}
+          onPasswordChanged={handleFirstLoginPasswordChanged}
+          onClose={() => setIsFirstLoginDismissed(true)}
+        />
+      )}
     </div>
-  );
-  if (!currentUser) return <LoginScreen oauthError={googleError} />;
-  if (showFirstLoginModal) {
-    return (
-      <FirstLoginPasswordModal
-        isOpen={true}
-        matricula={currentUser.matricula}
-        userName={currentUser.nome}
-        isSaasAdmin={false}
-        onPasswordChanged={handleFirstLoginPasswordChanged}
-        onClose={() => setIsFirstLoginDismissed(true)}
-      />
-    );
-  }
-  return (
-    <SecurityEnrollment key={currentUser.id} userId={currentUser.id} matricula={currentUser.matricula}
-      oauthError={googleError} onLogout={() => { setGoogleError(''); logout(); }}>
-      {operationalPanel}
-    </SecurityEnrollment>
   );
 }
 

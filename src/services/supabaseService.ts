@@ -445,46 +445,38 @@ export async function loginUser(matricula: string, senha: string): Promise<Login
     if (authError || !authData.session || !authData.user) {
       return { success: false, message: 'Matrícula ou senha incorreta.' };
     }
-    return await loadAuthenticatedUser(authData.session, cleanMatricula);
+    const { data: userData, error: userError } = await client.from('usuarios')
+      .select('id,matricula,nome,cargo,setor,loja_id,ativo,primeiro_login,codigo_fornecedor,auth_user_id')
+      .eq('auth_user_id', authData.user.id).eq('ativo', true).maybeSingle();
+    if (userError || !userData ||
+        String(userData.matricula).toLowerCase().replace(/^@/, '') !== cleanMatricula.toLowerCase().replace(/^@/, '')) {
+      await client.auth.signOut();
+      return { success: false, message: 'Acesso não autorizado para esta matrícula.' };
+    }
+    const dbCargo = String(userData.cargo || 'operador').toLowerCase();
+    const mappedCargo = dbCargo.includes('saas') ? 'saas_admin' :
+      dbCargo.includes('gerente') ? 'gerente' :
+      dbCargo.trim() === 'promotor' ? 'promotor' : 'operador';
+    return {
+      success: true,
+      token: authData.session.access_token,
+      user: {
+        id: String(userData.id),
+        matricula: String(userData.matricula),
+        nome: decryptSingleField(String(userData.nome || '')),
+        cargo: mappedCargo,
+        codigo_fornecedor: mappedCargo === 'promotor' ? String(userData.codigo_fornecedor || '') : undefined,
+        cargoCompleto: sanitizeText(userData.cargo || 'Operador de Loja', 64),
+        setor: sanitizeText(userData.setor || 'Geral', 64),
+        loja_id: String(userData.loja_id || ''),
+        loja_nome: mappedCargo === 'saas_admin' ? 'Servidor Central SaaS' : '',
+        primeiro_login: Boolean(userData.primeiro_login),
+      },
+    };
   } catch (error) {
     console.warn('Falha ao autenticar no Supabase Auth:', error);
     return { success: false, message: 'Não foi possível autenticar. Verifique a conexão.' };
   }
-}
-
-export async function loadAuthenticatedUser(
-  session: import('@supabase/supabase-js').Session,
-  cleanMatricula?: string,
-): Promise<LoginResult> {
-  if (!client) return { success: false, message: 'Servidor indisponível.' };
-  const { data: userData, error: userError } = await client.from('usuarios')
-    .select('id,matricula,nome,cargo,setor,loja_id,ativo,primeiro_login,codigo_fornecedor,auth_user_id')
-    .eq('auth_user_id', session.user.id).eq('ativo', true).maybeSingle();
-  if (userError || !userData ||
-      (cleanMatricula && String(userData.matricula).toLowerCase().replace(/^@/, '') !== cleanMatricula.toLowerCase().replace(/^@/, ''))) {
-    await client.auth.signOut({ scope: 'local' });
-    return { success: false, message: 'Acesso não autorizado para esta matrícula.' };
-  }
-  const dbCargo = String(userData.cargo || 'operador').toLowerCase();
-  const mappedCargo = dbCargo.includes('saas') ? 'saas_admin' :
-    dbCargo.includes('gerente') ? 'gerente' :
-    dbCargo.trim() === 'promotor' ? 'promotor' : 'operador';
-  return {
-    success: true,
-    token: session.access_token,
-    user: {
-      id: String(userData.id),
-      matricula: String(userData.matricula),
-      nome: decryptSingleField(String(userData.nome || '')),
-      cargo: mappedCargo,
-      codigo_fornecedor: mappedCargo === 'promotor' ? String(userData.codigo_fornecedor || '') : undefined,
-      cargoCompleto: sanitizeText(userData.cargo || 'Operador de Loja', 64),
-      setor: sanitizeText(userData.setor || 'Geral', 64),
-      loja_id: String(userData.loja_id || ''),
-      loja_nome: mappedCargo === 'saas_admin' ? 'Servidor Central SaaS' : '',
-      primeiro_login: Boolean(userData.primeiro_login),
-    },
-  };
 }
 
 export async function logoutUser(): Promise<void> {
