@@ -1,32 +1,24 @@
 import { isCollectorDevice } from '../../services/googleAuth';
-import { requestAccountEmailChange } from '../../services/supabaseService';
 import React, { useState, useEffect } from 'react';
 import { 
   Fingerprint,
   KeyRound, 
-  Lock, 
   Eye, 
   EyeOff, 
   ShieldCheck, 
-  Check, 
   AlertCircle, 
   CheckCircle2, 
   Volume2, 
   VolumeX, 
   Vibrate, 
   Bell, 
-  Tag, 
-  User, 
-  Building2, 
   LogOut, 
   Trash2, 
   Sparkles, 
-  FileText,
-  RotateCcw
+  FileText
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PWAInstallBanner } from '../../pwa/PWAInstallBanner';
-import { SETORES_DISPONIVEIS, SetorLoja } from '../../types';
 import { PatchNotesModal } from '../modals/PatchNotesModal';
 import { TermsModal } from '../modals/TermsModal';
 import { triggerScanBeep } from '../../utils/haptics';
@@ -55,26 +47,6 @@ export const ConfiguracoesTab: React.FC = () => {
     storeName,
     storeColor
   } = useApp();
-
-  const [accountEmail, setAccountEmail] = useState('');
-  const [emailNotice, setEmailNotice] = useState<{ success: boolean; message: string } | null>(null);
-  const [emailPending, setEmailPending] = useState(false);
-
-  const saveAccountEmail = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (emailPending) return;
-    setEmailPending(true);
-    setEmailNotice(null);
-    try {
-      const result = await requestAccountEmailChange(accountEmail);
-      setEmailNotice(result);
-      if (result.success) setAccountEmail('');
-    } catch {
-      setEmailNotice({ success: false, message: 'Falha de comunicação ao solicitar a troca de e-mail.' });
-    } finally {
-      setEmailPending(false);
-    }
-  };
 
   // Detecção não invasiva + leitura da quantidade de chaves cadastradas
   const [passkeySupport, setPasskeySupport] = useState<'checking' | 'available' | 'unavailable'>('checking');
@@ -177,7 +149,6 @@ export const ConfiguracoesTab: React.FC = () => {
   };
 
   // Estados de Alteração de Senha
-  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -194,10 +165,6 @@ export const ConfiguracoesTab: React.FC = () => {
   const [chatNotifsEnabled, setChatNotifsEnabled] = useState<boolean>(() => {
     return localStorage.getItem('superpwa_chat_notifs_enabled') !== 'false';
   });
-  const [preferredSector, setPreferredSector] = useState<string>(() => {
-    return localStorage.getItem('superpwa_preferred_sector') || 'TODOS';
-  });
-
   // Modais Informativos
   const [showPatchNotes, setShowPatchNotes] = useState(false);
   const [showTerms, setShowTerms] = useState(false);
@@ -226,12 +193,6 @@ export const ConfiguracoesTab: React.FC = () => {
         await Notification.requestPermission();
       }
     }
-    showTempPreferencesSaved();
-  };
-
-  const handleSectorChange = (sector: string) => {
-    setPreferredSector(sector);
-    localStorage.setItem('superpwa_preferred_sector', sector);
     showTempPreferencesSaved();
   };
 
@@ -269,7 +230,6 @@ export const ConfiguracoesTab: React.FC = () => {
           type: 'success',
           message: 'Sua senha foi alterada com sucesso! Use a nova senha nos próximos logins.',
         });
-        setCurrentPasswordInput('');
         setNewPasswordInput('');
         setConfirmPasswordInput('');
       } else {
@@ -298,33 +258,50 @@ export const ConfiguracoesTab: React.FC = () => {
             style={{ backgroundColor: storeColor }}
             aria-hidden="true"
           />
-          Ajustes & Preferências
+          Ajustes
         </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Personalização operacional, segurança de acesso da conta e configurações da unidade.
-        </p>
       </div>
 
-      {/* PWA Install Banner */}
-      <PWAInstallBanner />
+      <section aria-labelledby="settings-profile" className={`rounded-3xl border divide-y ${
+        darkMode ? 'bg-slate-800/80 border-slate-700 divide-slate-700' : 'bg-white dark:bg-slate-900 border-slate-200 divide-slate-100'
+      } shadow-sm overflow-hidden text-xs`}>
+        <h3 id="settings-profile" className="px-4 pt-4 pb-3 text-sm font-black text-slate-900 dark:text-white">
+          Perfil
+        </h3>
+        <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 shrink-0 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-black">
+              {operator.name.charAt(0).toUpperCase()}
+            </div>
+            <div>
+              <p className="font-extrabold text-sm text-slate-900 dark:text-white">
+                {operator.name}
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Matrícula: {operator.code} • Cargo: <span className="font-bold text-emerald-600 dark:text-emerald-400">{operator.role}</span>
+              </p>
+              {storeName && <p className="text-[11px] text-slate-500 dark:text-slate-400">{storeName}</p>}
+            </div>
+          </div>
 
-      {/* 1. SEÇÃO DE SEGURANÇA: ALTERAÇÃO DE SENHA */}
-      <div className={`p-4 sm:p-5 rounded-3xl border ${
+          <button
+            type="button"
+            onClick={() => logout()}
+            className="min-h-[44px] px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 font-bold flex items-center gap-1.5 transition cursor-pointer"
+            title="Encerrar Sessão"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sair</span>
+          </button>
+        </div>
+      </section>
+
+      <section aria-labelledby="settings-security" className={`p-4 sm:p-5 rounded-3xl border ${
         darkMode ? 'bg-slate-800/80 border-slate-700' : 'bg-white dark:bg-slate-900 border-slate-200'
       } shadow-sm space-y-4`}>
-        <div className="flex items-center gap-2.5">
-          <div className="p-2.5 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-            <KeyRound className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="text-sm font-black text-slate-900 dark:text-white">
-              Segurança da Conta & Alteração de Senha
-            </h3>
-            <p className="text-[11px] text-slate-400">
-              Altere a sua senha de login no sistema SuperPWA OpSys (mínimo de 7 caracteres).
-            </p>
-          </div>
-        </div>
+        <h3 id="settings-security" className="text-sm font-black text-slate-900 dark:text-white">
+          Segurança
+        </h3>
 
         <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-4 space-y-3" aria-live="polite">
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -416,22 +393,8 @@ export const ConfiguracoesTab: React.FC = () => {
           </button>
         </div>
 
-        {currentUser && (
-          <form onSubmit={saveAccountEmail} className="space-y-2 rounded-2xl border border-slate-200 p-3.5 dark:border-slate-700">
-            <label className="block text-sm font-bold">Alterar e-mail da conta
-              <input type="email" required autoComplete="email" value={accountEmail}
-                onChange={event => setAccountEmail(event.target.value)}
-                className="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800" />
-            </label>
-            <button type="submit" disabled={emailPending} className="rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-              {emailPending ? 'Solicitando…' : 'Solicitar troca'}
-            </button>
-            {emailNotice && <p role={emailNotice.success ? 'status' : 'alert'} className="text-xs">{emailNotice.message}</p>}
-          </form>
-        )}
-
         {passwordNotice && (
-          <div className={`p-3.5 rounded-2xl text-xs flex items-center gap-2 animate-in fade-in ${
+          <div role={passwordNotice.type === 'success' ? 'status' : 'alert'} className={`p-3.5 rounded-2xl text-xs flex items-center gap-2 animate-in fade-in ${
             passwordNotice.type === 'success'
               ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
               : 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20'
@@ -446,14 +409,20 @@ export const ConfiguracoesTab: React.FC = () => {
         )}
 
         <form onSubmit={handleChangePasswordSubmit} className="space-y-3 max-w-md text-xs">
+          <h4 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+            <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            Alterar senha
+          </h4>
           <div>
-            <label className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] block mb-1">
+            <label htmlFor="settings-new-password" className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] block mb-1">
               Nova Senha (Mínimo 7 caracteres) *
             </label>
             <div className="relative">
               <input
                 type={showNewPassword ? 'text' : 'password'}
                 required
+                id="settings-new-password"
+                autoComplete="new-password"
                 value={newPasswordInput}
                 onChange={e => setNewPasswordInput(e.target.value)}
                 placeholder="Digite a nova senha segura"
@@ -461,6 +430,7 @@ export const ConfiguracoesTab: React.FC = () => {
               />
               <button
                 type="button"
+                aria-label={showNewPassword ? 'Ocultar senhas' : 'Mostrar senhas'}
                 onClick={() => setShowNewPassword(!showNewPassword)}
                 className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
               >
@@ -470,12 +440,14 @@ export const ConfiguracoesTab: React.FC = () => {
           </div>
 
           <div>
-            <label className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] block mb-1">
+            <label htmlFor="settings-confirm-password" className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] block mb-1">
               Confirmar Nova Senha *
             </label>
             <input
               type={showNewPassword ? 'text' : 'password'}
               required
+              id="settings-confirm-password"
+              autoComplete="new-password"
               value={confirmPasswordInput}
               onChange={e => setConfirmPasswordInput(e.target.value)}
               placeholder="Digite novamente a nova senha"
@@ -497,32 +469,21 @@ export const ConfiguracoesTab: React.FC = () => {
             </button>
           </div>
         </form>
-      </div>
+      </section>
 
-      {/* 2. SEÇÃO: PREFERÊNCIAS OPERACIONAIS */}
-      <div className={`p-4 sm:p-5 rounded-3xl border ${
+      <section aria-labelledby="settings-preferences" className={`p-4 sm:p-5 rounded-3xl border ${
         darkMode ? 'bg-slate-800/80 border-slate-700' : 'bg-white dark:bg-slate-900 border-slate-200'
       } shadow-sm space-y-4`}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2.5 rounded-2xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-              <Volume2 className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                Alertas Sonoros & Resposta Tátil
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Ajuste os feedbacks de áudio e vibração para leituras com coletores e celulares.
-              </p>
-            </div>
-          </div>
-          {preferencesSaved && (
-            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 animate-in fade-in">
-              ✓ Preferência salva
-            </span>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="settings-preferences" className="text-sm font-black text-slate-900 dark:text-white">
+            Configurações
+          </h3>
+          <span role="status" className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+            {preferencesSaved && 'Preferência salva'}
+          </span>
         </div>
+
+        <PWAInstallBanner />
 
         <div className="space-y-2.5 text-xs">
           <label className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-100 dark:border-slate-800 cursor-pointer">
@@ -585,46 +546,9 @@ export const ConfiguracoesTab: React.FC = () => {
             />
           </label>
         </div>
-      </div>
-
-      {/* 4. SEÇÃO: DADOS DO PERFIL & SESSÃO */}
-      <div className={`rounded-3xl border divide-y ${
-        darkMode ? 'bg-slate-800/80 border-slate-700 divide-slate-700' : 'bg-white dark:bg-slate-900 border-slate-200 divide-slate-100'
-      } shadow-sm overflow-hidden text-xs`}>
-        <div className="p-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-black">
-              {operator.name.charAt(0).toUpperCase()}
-            </div>
-            <div>
-              <p className="font-extrabold text-sm text-slate-900 dark:text-white">
-                {operator.name}
-              </p>
-              <p className="text-[11px] text-slate-400">
-                Matrícula: {operator.code} • Cargo: <span className="font-bold text-emerald-600 dark:text-emerald-400">{operator.role}</span>
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 hidden sm:inline">
-              {storeName}
-            </span>
-            <button
-              onClick={() => logout()}
-              className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 font-bold flex items-center gap-1.5 transition cursor-pointer"
-              title="Encerrar Sessão"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sair</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Limpeza de Armazenamento Local Temporário */}
-        <div className="p-4 flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 text-xs dark:border-slate-700">
           <div>
-            <p className="font-bold text-slate-800 dark:text-slate-200">Limpar Dados Temporários Locais</p>
+            <p className="font-bold text-slate-800 dark:text-slate-200">Dados temporários</p>
             <p className="text-[11px] text-slate-400">
               Redefine caches locais e dados temporários do dispositivo em caso de manutenção.
             </p>
@@ -636,7 +560,7 @@ export const ConfiguracoesTab: React.FC = () => {
               className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-rose-600 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/20 transition cursor-pointer flex items-center gap-1"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Limpar Local</span>
+              <span>Limpar dados locais</span>
             </button>
           ) : (
             <div className="flex items-center gap-2">
@@ -658,9 +582,9 @@ export const ConfiguracoesTab: React.FC = () => {
             </div>
           )}
         </div>
-      </div>
+      </section>
 
-      {/* 5. RODAPÉ INSTITUCIONAL */}
+      {/* Rodapé institucional */}
       <div className="text-center pt-2 pb-6 space-y-2">
         <div className="flex items-center justify-center gap-3 text-xs text-slate-500 dark:text-slate-400">
           <button
