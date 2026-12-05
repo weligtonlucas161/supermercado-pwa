@@ -78,7 +78,7 @@ export const EstoqueTab: React.FC = () => {
   const [page, setPage] = useState(0);
 
   const [isLoadingInitial, setIsLoadingInitial] = useState(false);
-  const isLoadingMore = false;
+  const isLoadingMore: boolean = false;
   const [isFromEncryptedCache, setIsFromEncryptedCache] = useState(false);
   const [cacheTimestamp, setCacheTimestamp] = useState<number | null>(null);
   const [stockError, setStockError] = useState<'initial' | 'more' | null>(null);
@@ -156,7 +156,7 @@ export const EstoqueTab: React.FC = () => {
       if (!snapshot.current && !forceRefresh) {
         const cached = await getEncryptedCache<{ items: Product[]; cursor: string }>(cacheKey);
         if (controller.signal.aborted) return;
-        if (cached && Array.isArray(cached.data.items) && typeof cached.data.cursor === 'string' && cached.data.items.every(allowed)) {
+        if (cached && Array.isArray(cached.data.items) && typeof cached.data.cursor === 'string' && Boolean(cached.data.cursor) && cached.data.items.every(allowed)) {
           snapshot.current = cached.data;
           setStockItems(cached.data.items);
           setCacheTimestamp(cached.timestamp);
@@ -186,6 +186,7 @@ export const EstoqueTab: React.FC = () => {
           lastId = String(rows[rows.length - 1].id);
           await new Promise<void>(resolve => setTimeout(resolve, 0));
         }
+        mergeProductsInMemory(items);
         publish(items, cursor);
       } else if (cursor !== snapshot.current.cursor) {
         const { data: logs, error } = await db.from('logs_alteracoes_geral')
@@ -196,6 +197,7 @@ export const EstoqueTab: React.FC = () => {
         if ((logs || []).length >= 1000) {
           // Não avança um cursor truncado: reconciliação completa no próximo ciclo.
           snapshot.current = null;
+          void setEncryptedCache(cacheKey, { items: [], cursor: '' });
           return;
         }
         const ids = [...new Set((logs || []).map(l => String(l.registro_id)))];
@@ -331,7 +333,7 @@ export const EstoqueTab: React.FC = () => {
   // Classificação automática de marca e categoria comercial + hidratação de preços salvos
   const enrichedStockItems = useMemo(() => {
     const metaMap = activeLojaId ? loadProductMetaMap(activeLojaId) : {};
-    return stockItems.map(item => {
+    return ranked.map(item => {
       const meta = metaMap[item.id];
       const classified = autoClassifyProduct(
         item.name,
@@ -354,7 +356,7 @@ export const EstoqueTab: React.FC = () => {
         department: meta?.department || item.department || classified.department,
       };
     });
-  }, [stockItems, activeLojaId]);
+  }, [ranked, activeLojaId]);
 
   const detectedBrands = useMemo(() => {
     const counts = new Map<string, number>();
@@ -383,8 +385,8 @@ export const EstoqueTab: React.FC = () => {
       if (selectedBrand !== 'all' && (p.brand || 'Outras Marcas') !== selectedBrand) return false;
       if (selectedDepartment !== 'all' && (p.department || 'Outros') !== selectedDepartment) return false;
       return true;
-    });
-  }, [enrichedStockItems, selectedBrand, selectedDepartment]);
+    }).slice(0, (page + 1) * 50);
+  }, [enrichedStockItems, selectedBrand, selectedDepartment, page]);
 
   return (
     <div className="space-y-4 animate-in fade-in duration-300">
