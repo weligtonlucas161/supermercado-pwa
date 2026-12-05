@@ -11,6 +11,8 @@ export function SecurityEnrollment({ userId, matricula, oauthError, onLogout, ch
   children: React.ReactNode;
 }) {
   const [status, setStatus] = useState<{ google: boolean; passkey: boolean }>();
+  const [verifiedProfile, setVerifiedProfile] = useState<string>();
+  const [deferredFor, setDeferredFor] = useState<string>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -18,6 +20,7 @@ export function SecurityEnrollment({ userId, matricula, oauthError, onLogout, ch
 
   useEffect(() => {
     let active = true;
+    if (deferredFor === userId) return;
     const check = async () => {
       try {
         const db = getDbClient();
@@ -27,6 +30,8 @@ export function SecurityEnrollment({ userId, matricula, oauthError, onLogout, ch
         const { data: profile, error: profileError } = await db.from('usuarios')
           .select('id').eq('auth_user_id', data.user.id).eq('id', userId).eq('ativo', true).maybeSingle();
         if (profileError || !profile) throw new Error();
+        if (!active) return;
+        setVerifiedProfile(userId);
         const count = await listPasskeys();
         if (active) setStatus({
           google: Boolean(data.user.identities?.some(identity => identity.provider === 'google')),
@@ -38,9 +43,9 @@ export function SecurityEnrollment({ userId, matricula, oauthError, onLogout, ch
     };
     void check();
     return () => { active = false; };
-  }, [userId, revision]);
+  }, [userId, revision, deferredFor]);
 
-  if (status?.google && status.passkey) return <>{children}</>;
+  if (deferredFor === userId || (status?.google && status.passkey)) return <>{children}</>;
 
   const perform = async (action: () => Promise<void>) => {
     setError('');
@@ -54,6 +59,7 @@ export function SecurityEnrollment({ userId, matricula, oauthError, onLogout, ch
   };
 
   const recheck = () => {
+    setVerifiedProfile(undefined);
     setStatus(undefined);
     setError('');
     setRevision(previous => previous + 1);
@@ -95,6 +101,12 @@ export function SecurityEnrollment({ userId, matricula, oauthError, onLogout, ch
         {(status || error) && <button type="button" disabled={busy} className="block underline" onClick={recheck}>
           Verificar novamente
         </button>}
+        {verifiedProfile === userId && (
+          <button type="button" disabled={busy} onClick={() => setDeferredFor(userId)}
+            className="w-full rounded-xl border border-slate-300 px-4 py-3 font-semibold disabled:opacity-50 dark:border-slate-700">
+            Fazer mais tarde
+          </button>
+        )}
         <button type="button" disabled={busy} className="block underline" onClick={onLogout}>Sair da conta</button>
       </section>
     </main>
