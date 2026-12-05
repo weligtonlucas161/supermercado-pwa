@@ -159,7 +159,7 @@ interface AppContextType {
   addProduct: (product: Omit<Product, 'id'>) => Product;
   importProductsBatch: (items: SpreadsheetProductItem[], targetSetor: SetorLoja, lojaId: string) => void;
   updateProductStock: (id: string, options: { delta?: number; exact?: number }) => void;
-  toggleProductRebaixa: (id: string) => void;
+  setProductRebaixaStatus: (id: string, status: Product['rebaixaStatus']) => void;
   removeProduct: (id: string) => void;
   lockProductForEdit: (productId: string, lockedByName: string) => boolean;
   unlockProductForEdit: (productId: string) => void;
@@ -1308,12 +1308,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const toggleProductRebaixa = (id: string) => {
+  const setProductRebaixaStatus = (id: string, nextStatus: Product['rebaixaStatus']) => {
     const target = products.find(p => p.id === id);
     if (!target) return;
-
-    const nextStatus: 'pending' | 'confirmed' =
-      target.rebaixaStatus === 'pending' ? 'confirmed' : target.rebaixaStatus === 'confirmed' ? 'confirmed' : 'pending';
 
     const targetLoja = currentUser?.loja_id || operator.loja_id || '';
     saveProductMetaEntry(targetLoja, id, { rebaixaStatus: nextStatus });
@@ -2078,7 +2075,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addProduct,
         importProductsBatch,
         updateProductStock,
-        toggleProductRebaixa,
+        setProductRebaixaStatus,
         removeProduct,
         lockProductForEdit,
         unlockProductForEdit,

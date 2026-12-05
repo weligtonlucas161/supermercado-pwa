@@ -36,7 +36,7 @@ export const EstoqueTab: React.FC = () => {
     products,
     validities,
     updateProductStock,
-    toggleProductRebaixa,
+    setProductRebaixaStatus,
     removeProduct,
     darkMode,
     storeColor,
@@ -344,16 +344,20 @@ export const EstoqueTab: React.FC = () => {
     invalidateStockCache(activeLojaId);
   };
 
-  const handleToggleRebaixa = (id: string) => {
-    setStockItems(prev =>
-      prev.map(p => {
-        if (p.id !== id) return p;
-        const nextStatus = p.rebaixaStatus === 'pending' ? 'confirmed' : 'pending';
-        return { ...p, rebaixaStatus: nextStatus };
-      })
-    );
-    toggleProductRebaixa(id);
-    invalidateStockCache(activeLojaId);
+  const handleToggleRebaixa = (product: Product) => {
+    const { id, name, rebaixaStatus } = product;
+    if (rebaixaStatus === 'confirmed' && !window.confirm(`Cancelar a rebaixa de "${name}"?`)) return;
+
+    const nextStatus: Product['rebaixaStatus'] = rebaixaStatus === 'confirmed'
+      ? undefined
+      : rebaixaStatus === 'pending' ? 'confirmed' : 'pending';
+    setProductRebaixaStatus(id, nextStatus);
+    const updateStatus = (items: Product[]) =>
+      items.map(item => item.id === id ? { ...item, rebaixaStatus: nextStatus } : item);
+    setStockItems(updateStatus);
+    if (snapshot.current) {
+      snapshot.current = { ...snapshot.current, items: updateStatus(snapshot.current.items) };
+    }
   };
 
   const handleConfirmDelete = () => {
@@ -551,7 +555,7 @@ export const EstoqueTab: React.FC = () => {
         <>
       {/* Dica de Uso de Gestos */}
       <div className="px-3.5 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between">
-        <span>💡 Gestos: <strong>arraste para a direita</strong> para marcar/confirmar rebaixa, ou <strong>arraste para a esquerda</strong> (ou pressione) para remover.</span>
+        <span>💡 Gestos: <strong>arraste para a direita</strong> para marcar, confirmar ou cancelar a rebaixa, ou <strong>arraste para a esquerda</strong> (ou pressione) para remover.</span>
       </div>
 
       {/* Busca, Filtro de Ordenação e Scanner Trigger */}

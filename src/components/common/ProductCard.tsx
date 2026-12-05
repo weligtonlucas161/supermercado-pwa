@@ -34,7 +34,7 @@ export interface ProductCardProps {
   mode?: 'stock' | 'validity';
   validityInfo?: ProductCardValidityInfo;
   onUpdateStock?: (id: string, update: { delta?: number }) => void;
-  onToggleRebaixa?: (id: string) => void;
+  onToggleRebaixa?: (product: Product) => void;
   onRequestDelete?: (product: Product) => void;
   onSelectProduct: (product: Product) => void;
 }
@@ -84,7 +84,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
   const applySwipeAction = (offset: number) => {
     if (offset >= 65 && onToggleRebaixa) {
-      onToggleRebaixa(product.id);
+      onToggleRebaixa(product);
     } else if (offset <= -65 && allowSwipeAndDelete && onRequestDelete) {
       onRequestDelete(product);
     }
@@ -217,7 +217,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         >
           <div className="flex items-center gap-2">
             <Tag className="w-5 h-5" />
-            <span>{isRebaixaPending ? 'Confirmar Rebaixa' : 'Marcar Rebaixa'}</span>
+            <span>{isRebaixaConfirmed ? 'Cancelar rebaixa' : isRebaixaPending ? 'Confirmar rebaixa' : 'Marcar rebaixa'}</span>
           </div>
           {allowSwipeAndDelete && onRequestDelete && (
             <div
