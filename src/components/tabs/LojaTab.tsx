@@ -42,6 +42,85 @@ const STORE_PALETTE_PRESETS = [
   { name: 'Grafite', hex: '#334155' },
 ];
 
+interface RgbChannels {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function normalizeHexColor(value: string, fallback = '#059669'): string {
+  const clean = value.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(clean)) return clean.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(clean)) {
+    const [, r, g, b] = clean;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return fallback;
+}
+
+function hexToRgb(hex: string): RgbChannels {
+  const safe = normalizeHexColor(hex);
+  const num = parseInt(safe.slice(1), 16);
+  return {
+    r: (num >> 16) & 255,
+    g: (num >> 8) & 255,
+    b: num & 255,
+  };
+}
+
+function clampChannel(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.min(255, Math.max(0, Math.round(val)));
+}
+
+function rgbToHex({ r, g, b }: RgbChannels): string {
+  const toHex = (n: number) => clampChannel(n).toString(16).padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function rgbToHsl({ r, g, b }: RgbChannels): { h: number; s: number; l: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l: Math.round(l * 100) };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return {
+    h: Math.round(h * 60) % 360,
+    s: Math.round(s * 100),
+    l: Math.round(l * 100),
+  };
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const sn = Math.max(0, Math.min(100, s)) / 100;
+  const ln = Math.max(0, Math.min(100, l)) / 100;
+  const c = (1 - Math.abs(2 * ln - 1)) * sn;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = ln - c / 2;
+  let rn = 0;
+  let gn = 0;
+  let bn = 0;
+  if (h < 60) [rn, gn, bn] = [c, x, 0];
+  else if (h < 120) [rn, gn, bn] = [x, c, 0];
+  else if (h < 180) [rn, gn, bn] = [0, c, x];
+  else if (h < 240) [rn, gn, bn] = [0, x, c];
+  else if (h < 300) [rn, gn, bn] = [x, 0, c];
+  else [rn, gn, bn] = [c, 0, x];
+  return rgbToHex({
+    r: (rn + m) * 255,
+    g: (gn + m) * 255,
+    b: (bn + m) * 255,
+  });
+}
+
 export const LojaTab: React.FC = () => {
   const { 
     operator,
@@ -751,117 +830,256 @@ export const LojaTab: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {/* SUB-ABA 3: IDENTIDADE DA LOJA & PALETA DE CORES (MODO CLARO FIXO) */}
+      {/* SUB-ABA 3: IDENTIDADE DA LOJA & SELEÇÃO HORIZONTAL RGB */}
       {/* =================================================================== */}
-      {activeSubTab === 'identidade' && (
-        <form
-          onSubmit={handleSaveStoreIdentity}
-          className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 shadow-sm space-y-5 max-w-2xl"
-        >
-          <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-2.5">
-              <div
-                className="p-2.5 rounded-2xl text-white shadow-xs"
-                style={{ backgroundColor: editStoreColor }}
-              >
-                <Palette className="w-5 h-5" />
+      {activeSubTab === 'identidade' && (() => {
+        const normalizedColor = normalizeHexColor(editStoreColor);
+        const rgb = hexToRgb(normalizedColor);
+        const hsl = rgbToHsl(rgb);
+        const updateChannel = (channel: keyof RgbChannels, rawValue: number) => {
+          const next = { ...rgb, [channel]: clampChannel(rawValue) };
+          setEditStoreColor(rgbToHex(next));
+        };
+        const handleSpectrumChange = (nextHue: number) => {
+          const sat = hsl.s < 20 ? 85 : hsl.s;
+          const light = hsl.l < 20 || hsl.l > 80 ? 45 : hsl.l;
+          setEditStoreColor(hslToHex(nextHue, sat, light));
+        };
+
+        return (
+          <form
+            onSubmit={handleSaveStoreIdentity}
+            className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-5 max-w-2xl"
+          >
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="p-2.5 rounded-2xl text-white shadow-xs transition-colors"
+                  style={{ backgroundColor: normalizedColor }}
+                >
+                  <Palette className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    Identidade Visual da Loja
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Personalize o nome exibido na barra superior e a cor decorativa da unidade.
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-sm font-black text-slate-900">
-                  Identidade Visual da Loja
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  Personalize o nome exibido na barra superior e a cor decorativa da unidade.
-                </p>
-              </div>
-            </div>
 
-            <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-700 border border-amber-500/25 flex items-center gap-1 shrink-0">
-              <Sun className="w-3.5 h-3.5" /> Modo Claro Fixo
-            </span>
-          </div>
-
-          <div className="space-y-1.5 text-xs">
-            <label className="font-bold text-slate-700 uppercase tracking-wider text-[10px] block">
-              Nome da Loja *
-            </label>
-            <input
-              type="text"
-              required
-              value={editStoreName}
-              onChange={(e) => setEditStoreName(e.target.value)}
-              placeholder="Ex: Supermercado Central - Filial 01"
-              className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 font-bold text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-          </div>
-
-          <div className="space-y-2.5 text-xs">
-            <div className="flex items-center justify-between">
-              <label className="font-bold text-slate-700 uppercase tracking-wider text-[10px]">
-                Paleta de Cores da Loja (Detalhes Decorativos)
-              </label>
-              <span className="text-[11px] font-mono font-bold text-slate-500">
-                {editStoreColor.toUpperCase()}
+              <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 inline-flex items-center gap-1 shrink-0">
+                <Sun className="w-3.5 h-3.5" aria-hidden="true" /> Modo claro fixo
               </span>
             </div>
 
-            <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
-              {STORE_PALETTE_PRESETS.map((preset) => {
-                const selected = editStoreColor.toLowerCase() === preset.hex.toLowerCase();
-                return (
-                  <button
-                    key={preset.hex}
-                    type="button"
-                    onClick={() => setEditStoreColor(preset.hex)}
-                    className={`p-2 rounded-2xl border flex flex-col items-center gap-1 transition cursor-pointer ${
-                      selected
-                        ? 'border-slate-900 bg-slate-50 shadow-xs scale-[1.03]'
-                        : 'border-slate-200 hover:border-slate-300 bg-white dark:bg-slate-900'
-                    }`}
-                    title={preset.name}
-                  >
+            <div className="space-y-1.5 text-xs">
+              <label htmlFor="store-identity-name" className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] block">
+                Nome da Loja *
+              </label>
+              <input
+                id="store-identity-name"
+                type="text"
+                required
+                value={editStoreName}
+                onChange={(e) => setEditStoreName(e.target.value)}
+                placeholder="Ex: Supermercado Central - Filial 01"
+                className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            {/* Seleção Horizontal RGB */}
+            <div className="space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <span className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] block">
+                    Seleção Horizontal RGB
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Deslize horizontalmente no espectro ou ajuste os canais R, G e B.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className="w-9 h-9 rounded-xl border border-black/15 shadow-xs shrink-0 transition-colors"
+                    style={{ backgroundColor: normalizedColor }}
+                    aria-hidden="true"
+                  />
+                  <div className="text-right">
+                    <div className="font-mono text-xs font-black text-slate-900 dark:text-white tabular-nums">
+                      {normalizedColor.toUpperCase()}
+                    </div>
+                    <div className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                      RGB({rgb.r}, {rgb.g}, {rgb.b})
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Barra Horizontal de Espectro RGB Contínuo */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor="store-rgb-spectrum" className="font-bold text-slate-700 dark:text-slate-300">
+                    Espectro de Cor
+                  </label>
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {hsl.h}°
+                  </span>
+                </div>
+                <div className="relative h-10 flex items-center">
+                  <div
+                    className="w-full h-5 rounded-full border border-slate-200 dark:border-slate-700 shadow-inner"
+                    style={{
+                      background:
+                        'linear-gradient(to right, #ef4444 0%, #eab308 17%, #22c55e 33%, #06b6d4 50%, #3b82f6 67%, #a855f7 83%, #ef4444 100%)',
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span
+                    className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-6 h-6 rounded-full border-2 border-white shadow-md ring-1 ring-black/20 transition-[left] duration-75"
+                    style={{
+                      left: `${(hsl.h / 359) * 100}%`,
+                      backgroundColor: normalizedColor,
+                    }}
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="store-rgb-spectrum"
+                    type="range"
+                    min={0}
+                    max={359}
+                    value={hsl.h}
+                    onChange={(e) => handleSpectrumChange(Number(e.target.value))}
+                    aria-label="Selecionar matiz horizontalmente no espectro RGB"
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              {/* Barras Horizontais dos Canais R, G, B */}
+              <div className="space-y-2.5 pt-1">
+                {([
+                  {
+                    key: 'r' as const,
+                    label: 'R',
+                    name: 'Vermelho',
+                    value: rgb.r,
+                    gradient: `linear-gradient(to right, rgb(0, ${rgb.g}, ${rgb.b}), rgb(255, ${rgb.g}, ${rgb.b}))`,
+                    textClass: 'text-rose-600 dark:text-rose-400',
+                  },
+                  {
+                    key: 'g' as const,
+                    label: 'G',
+                    name: 'Verde',
+                    value: rgb.g,
+                    gradient: `linear-gradient(to right, rgb(${rgb.r}, 0, ${rgb.b}), rgb(${rgb.r}, 255, ${rgb.b}))`,
+                    textClass: 'text-emerald-600 dark:text-emerald-400',
+                  },
+                  {
+                    key: 'b' as const,
+                    label: 'B',
+                    name: 'Azul',
+                    value: rgb.b,
+                    gradient: `linear-gradient(to right, rgb(${rgb.r}, ${rgb.g}, 0), rgb(${rgb.r}, ${rgb.g}, 255))`,
+                    textClass: 'text-blue-600 dark:text-blue-400',
+                  },
+                ]).map((ch) => (
+                  <div key={ch.key} className="flex items-center gap-3">
                     <span
-                      className="w-6 h-6 rounded-full border border-black/10 flex items-center justify-center text-white"
-                      style={{ backgroundColor: preset.hex }}
+                      className={`w-5 text-xs font-black font-mono shrink-0 ${ch.textClass}`}
+                      title={ch.name}
                     >
-                      {selected && <Check className="w-3.5 h-3.5" />}
+                      {ch.label}
                     </span>
-                    <span className="text-[9px] font-bold text-slate-600 truncate w-full text-center">
-                      {preset.name}
-                    </span>
-                  </button>
-                );
-              })}
+
+                    <div className="relative flex-1 h-9 flex items-center">
+                      <div
+                        className="w-full h-3.5 rounded-full border border-slate-200 dark:border-slate-700"
+                        style={{ background: ch.gradient }}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full border-2 border-white shadow-sm ring-1 ring-black/20"
+                        style={{
+                          left: `${(ch.value / 255) * 100}%`,
+                          backgroundColor: normalizedColor,
+                        }}
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="range"
+                        min={0}
+                        max={255}
+                        value={ch.value}
+                        onChange={(e) => updateChannel(ch.key, Number(e.target.value))}
+                        aria-label={`Canal ${ch.name} (${ch.label})`}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                      />
+                    </div>
+
+                    <input
+                      type="number"
+                      min={0}
+                      max={255}
+                      value={ch.value}
+                      onChange={(e) => updateChannel(ch.key, Number(e.target.value))}
+                      aria-label={`Valor numérico ${ch.name}`}
+                      className="w-14 px-2 py-1.5 text-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* Atalhos Rápidos em Faixa Horizontal */}
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 flex-wrap">
+                <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                    Sugestões:
+                  </span>
+                  {STORE_PALETTE_PRESETS.map((preset) => {
+                    const selected = normalizedColor === preset.hex.toLowerCase();
+                    return (
+                      <button
+                        key={preset.hex}
+                        type="button"
+                        onClick={() => setEditStoreColor(preset.hex)}
+                        title={preset.name}
+                        aria-label={`Selecionar cor ${preset.name}`}
+                        aria-pressed={selected}
+                        className={`w-7 h-7 rounded-lg border flex items-center justify-center text-white shrink-0 transition cursor-pointer ${
+                          selected
+                            ? 'ring-2 ring-slate-900 dark:ring-white ring-offset-1 border-white scale-105'
+                            : 'border-black/15 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: preset.hex }}
+                      >
+                        {selected && <Check className="w-3.5 h-3.5" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <span className="text-[10px] text-slate-400">
+                  Aplicada sutilmente nos detalhes visuais da unidade.
+                </span>
+              </div>
             </div>
 
-            <div className="flex items-center gap-3 pt-1">
-              <label className="text-[11px] font-semibold text-slate-600 flex items-center gap-2 cursor-pointer">
-                <span>Cor personalizada:</span>
-                <input
-                  type="color"
-                  value={editStoreColor}
-                  onChange={(e) => setEditStoreColor(e.target.value)}
-                  className="w-9 h-7 rounded-lg border border-slate-200 cursor-pointer bg-white dark:bg-slate-900 p-0.5"
-                />
-              </label>
-              <span className="text-[10px] text-slate-400">
-                Aplicada sutilmente apenas em detalhes visuais não funcionais.
-              </span>
+            <div className="flex items-center justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="submit"
+                disabled={isSavingStoreSettings}
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs shadow-md shadow-emerald-600/20 flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSavingStoreSettings ? 'Salvando...' : 'Salvar Identidade da Loja'}</span>
+              </button>
             </div>
-          </div>
-
-          <div className="flex items-center justify-end pt-2 border-t border-slate-100">
-            <button
-              type="submit"
-              disabled={isSavingStoreSettings}
-              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs shadow-md shadow-emerald-600/20 flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <Save className="w-4 h-4" />
-              <span>{isSavingStoreSettings ? 'Salvando...' : 'Salvar Identidade da Loja'}</span>
-            </button>
-          </div>
-        </form>
-      )}
+          </form>
+        );
+      })()}
 
       {/* Modal Adicionar Funcionário */}
       {isEmployeeModalOpen && (
