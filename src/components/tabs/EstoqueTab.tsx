@@ -22,7 +22,8 @@ import { EstoqueRupturasTab } from './EstoqueRupturasTab';
 import { ProductCard } from '../common/ProductCard';
 import { useDebounce } from '../../hooks/useDebounce';
 import { getEncryptedCache, setEncryptedCache, invalidateStockCache } from '../../utils/encryptedCache';
-import { fetchStockPaginatedFromSupabase, invalidateStoreSearchIndex, mapProductRow } from '../../services/supabaseService';
+import { fetchProductsByIdsFromSupabase, invalidateStoreSearchIndex, mapProductRow } from '../../services/supabaseService';
+import { compileSearchEntry, scoreProductSearchMatch } from '../../utils/productSearch';
 import { getDbClient } from '../../services/db/client';
 import { autoClassifyProduct } from '../../utils/productCategorizer';
 import { loadProductMetaMap } from '../../utils/productMetaStore';
@@ -72,17 +73,17 @@ export const EstoqueTab: React.FC = () => {
   // =========================================================================
   // ESTADO DE PAGINAÇÃO CONTÍNUA (50 itens por bloco) E CACHE CRIPTOGRAFADO (4h)
   // =========================================================================
-  const [stockItems, setStockItems] = useState<Product[]>([]);
+  const [catalog, setStockItems] = useState<Product[]>([]);
+  const snapshot = useRef<{ items: Product[]; cursor: string } | null>(null);
   const [page, setPage] = useState(0);
-  const [hasMore, setHasMore] = useState(true);
-  const [totalCount, setTotalCount] = useState(0);
+
   const [isLoadingInitial, setIsLoadingInitial] = useState(false);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const isLoadingMore: boolean = false;
   const [isFromEncryptedCache, setIsFromEncryptedCache] = useState(false);
   const [cacheTimestamp, setCacheTimestamp] = useState<number | null>(null);
   const [stockError, setStockError] = useState<'initial' | 'more' | null>(null);
   const stockRequest = useRef<AbortController | null>(null);
-  const nextPageRequest = useRef<AbortController | null>(null);
+
 
   const activeLojaId = currentUser?.loja_id || operator?.loja_id || '';
   const codigoFornecedorPromotor = currentUser?.cargo?.toLowerCase() === 'promotor' ? (currentUser.codigo_fornecedor?.trim() || '') : undefined;
@@ -117,215 +118,147 @@ export const EstoqueTab: React.FC = () => {
     : '';
   const cacheKey = `${activeLojaId}_${JSON.stringify([
     currentUser?.id, currentUser?.cargo, currentUser?.setor, effectiveSupplierCode,
-    nomeFornecedorPromotor, selectedCategory, selectedDepartment, debouncedSearchTerm.trim().toLowerCase(), sortBy,
+    nomeFornecedorPromotor, 'local-catalog-v1',
   ])}`;
 
   // 1. Contagem leve de produtos em ruptura (vinda do resumo SQL sem baixar todo o catálogo)
-  const ruptureCount = dashboardSummary.ruptureCount || products.filter(p => p.stock <= p.minStock || p.stock === 0).length;
+  const ruptureCount = useMemo(() => dashboardSummary.ruptureCount || products.filter(p => p.stock <= p.minStock || p.stock === 0).length, [dashboardSummary.ruptureCount, products]);
 
   // Categorias disponíveis
   const categories = ['all', ...SETORES_DISPONIVEIS];
 
-  // Carregamento inicial ou ao mudar filtros
+  // Catálogo único por usuário/loja/escopo. RLS continua sendo a autoridade.
+  const allowed = useCallback((p: Product) =>
+    p.loja_id === activeLojaId &&
+    (['TODOS', 'GERAL'].includes((currentUser?.setor || '').toUpperCase()) ||
+      (p.category || '').toUpperCase() === (currentUser?.setor || '').toUpperCase()) &&
+    (effectiveSupplierCode === undefined ||
+      (Boolean(effectiveSupplierCode) && p.supplierCode?.trim() === effectiveSupplierCode) ||
+      (Boolean(nomeFornecedorPromotor) && p.name?.toLocaleLowerCase('pt-BR').includes(nomeFornecedorPromotor.toLocaleLowerCase('pt-BR')))),
+    [activeLojaId, currentUser?.setor, effectiveSupplierCode, nomeFornecedorPromotor]);
+
   const loadInitialData = useCallback(async (forceRefresh = false) => {
-    if (!activeLojaId || !currentUser?.id) return;
-    stockRequest.current?.abort();
-    nextPageRequest.current?.abort();
-    nextPageRequest.current = null;
+    if (!activeLojaId || !currentUser?.id || stockRequest.current) return;
+    const db = getDbClient();
+    if (!db) return;
     const controller = new AbortController();
     stockRequest.current = controller;
     setStockError(null);
-    setIsLoadingInitial(true);
-    setIsLoadingMore(false);
-
-    if (!forceRefresh) {
-      // Tenta recuperar do cache criptografado (expira em 4h automaticamente)
-      const cached = await getEncryptedCache<{ items: Product[]; totalCount: number; hasMore: boolean; page: number }>(cacheKey);
+    setIsLoadingInitial(!snapshot.current);
+    const publish = (items: Product[], cursor: string) => {
       if (controller.signal.aborted) return;
-      const allowedSector = (sector: string) =>
-        ['TODOS', 'GERAL'].includes((currentUser?.setor || '').toUpperCase()) ||
-        sector.toUpperCase() === (currentUser?.setor || '').toUpperCase();
-      const validCache = cached?.data && Array.isArray(cached.data.items) &&
-        cached.data.items.every(p =>
-          p.loja_id === activeLojaId && allowedSector(p.category || '') &&
-          (effectiveSupplierCode === undefined ||
-            (Boolean(effectiveSupplierCode) && p.supplierCode?.trim() === effectiveSupplierCode) ||
-            (Boolean(nomeFornecedorPromotor) && p.name?.toLocaleLowerCase('pt-BR').includes(nomeFornecedorPromotor.toLocaleLowerCase('pt-BR'))))
-        );
-      if (validCache && cached) {
-        setStockItems(cached.data.items);
-        setTotalCount(cached.data.totalCount);
-        setHasMore(cached.data.hasMore);
-        setPage(cached.data.page);
-        setIsFromEncryptedCache(true);
-        setCacheTimestamp(cached.timestamp);
-        setIsLoadingInitial(false);
-        return;
-      }
-    }
-
-    setIsFromEncryptedCache(false);
-
+      snapshot.current = { items, cursor };
+      setStockItems(items);
+      setCacheTimestamp(Date.now());
+      void setEncryptedCache(cacheKey, snapshot.current);
+    };
     try {
-      const res = await fetchStockPaginatedFromSupabase({
-        lojaId: activeLojaId,
-        signal: controller.signal,
-        codigoFornecedor: effectiveSupplierCode,
-        nomeFornecedor: nomeFornecedorPromotor,
-        page: 0,
-        pageSize: 50,
-        searchTerm: debouncedSearchTerm,
-        category: selectedCategory,
-        department: selectedDepartment,
-        sortBy,
-        onlyRuptures: false,
-      });
-
-      if (controller.signal.aborted) return;
-      mergeProductsInMemory(res.items);
-      setStockItems(res.items);
-      setTotalCount(res.totalCount);
-      setHasMore(res.hasMore);
-      setPage(0);
-      const now = Date.now();
-      setCacheTimestamp(now);
-
-      // Salva lote criptografado com AES-GCM 256-bit
-      await setEncryptedCache(cacheKey, {
-        items: res.items,
-        totalCount: res.totalCount,
-        hasMore: res.hasMore,
-        page: 0,
-      });
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        console.warn('Erro ao carregar estoque paginado:', err);
-        setStockError('initial');
+      if (!snapshot.current && !forceRefresh) {
+        const cached = await getEncryptedCache<{ items: Product[]; cursor: string }>(cacheKey);
+        if (controller.signal.aborted) return;
+        if (cached && Array.isArray(cached.data.items) && typeof cached.data.cursor === 'string' && Boolean(cached.data.cursor) && cached.data.items.every(allowed)) {
+          snapshot.current = cached.data;
+          setStockItems(cached.data.items);
+          setCacheTimestamp(cached.timestamp);
+          setIsFromEncryptedCache(true);
+          setIsLoadingInitial(false);
+        }
       }
+      // Usa o relógio do servidor, não o relógio do dispositivo.
+      const { data: head, error: headError } = await db.from('logs_alteracoes_geral')
+        .select('alterado_em').eq('loja_id', activeLojaId).eq('tabela', 'produtos')
+        .order('alterado_em', { ascending: false }).limit(1).abortSignal(controller.signal);
+      if (headError) throw headError;
+      const cursor = head?.[0]?.alterado_em || '1970-01-01T00:00:00Z';
+      if (!snapshot.current || forceRefresh) {
+        const items: Product[] = [];
+        let lastId: string | undefined;
+        while (true) {
+          let query = db.from('produtos').select('id,nome,codigo_barras,codigo_barras_secundario,plu,codigo_fornecedor,setor,departamento,quantidade,data_vencimento,loja_id,is_encrypted,ciphertext,iv,is_locked_for_edit,locked_by,locked_at,criado_em')
+            .eq('loja_id', activeLojaId).order('id', { ascending: true }).limit(500);
+          if (lastId !== undefined) query = query.gt('id', lastId);
+          const { data, error } = await query.abortSignal(controller.signal);
+          if (error) throw error;
+          if (controller.signal.aborted) return;
+          const rows = data || [];
+          items.push(...rows.map(row => mapProductRow(row, activeLojaId)).filter(allowed));
+          if (rows.length < 500) break;
+          lastId = String(rows[rows.length - 1].id);
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+        }
+        mergeProductsInMemory(items);
+        publish(items, cursor);
+      } else if (cursor !== snapshot.current.cursor) {
+        const { data: logs, error } = await db.from('logs_alteracoes_geral')
+          .select('registro_id,alterado_em').eq('loja_id', activeLojaId).eq('tabela', 'produtos')
+          .gte('alterado_em', snapshot.current.cursor).lte('alterado_em', cursor)
+          .order('alterado_em', { ascending: true }).limit(1000).abortSignal(controller.signal);
+        if (error) throw error;
+        if ((logs || []).length >= 1000) {
+          // Não avança um cursor truncado: reconciliação completa no próximo ciclo.
+          snapshot.current = null;
+          void setEncryptedCache(cacheKey, { items: [], cursor: '' });
+          return;
+        }
+        const ids = [...new Set((logs || []).map(l => String(l.registro_id)))];
+        const changed = await fetchProductsByIdsFromSupabase(activeLojaId, ids, controller.signal);
+        if (controller.signal.aborted) return;
+        const next = new Map(snapshot.current.items.map(p => [p.id, p]));
+        ids.forEach(id => next.delete(id));
+        changed.filter(allowed).forEach(p => next.set(p.id, p));
+        mergeProductsInMemory(changed.filter(allowed));
+        publish([...next.values()], cursor);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) { console.warn('Sincronização do estoque:', error); setStockError('initial'); }
     } finally {
-      if (!controller.signal.aborted) setIsLoadingInitial(false);
+      if (stockRequest.current === controller) {
+        stockRequest.current = null;
+        if (!controller.signal.aborted) setIsLoadingInitial(false);
+      }
     }
-  }, [activeLojaId, cacheKey, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy, effectiveSupplierCode, nomeFornecedorPromotor, currentUser?.id, currentUser?.setor]);
+  }, [activeLojaId, currentUser?.id, cacheKey, allowed]);
 
   useEffect(() => {
+    snapshot.current = null;
     setStockItems([]);
-    setTotalCount(0);
     setPage(0);
-    setHasMore(false);
-    setCacheTimestamp(null);
+    setIsFromEncryptedCache(false);
     void loadInitialData();
+    const sync = () => { if (document.visibilityState === 'visible' && navigator.onLine) void loadInitialData(); };
+    const timer = window.setInterval(sync, 45000 + Math.floor(Math.random() * 15000));
+    window.addEventListener('online', sync);
+    document.addEventListener('visibilitychange', sync);
     return () => {
       stockRequest.current?.abort();
-      nextPageRequest.current?.abort();
+      stockRequest.current = null;
+      window.clearInterval(timer);
+      window.removeEventListener('online', sync);
+      document.removeEventListener('visibilitychange', sync);
     };
   }, [loadInitialData]);
 
-  // Sincronização incremental: a cada 90s consulta apenas logs do setor autorizado.
-  const deltaCursor = useRef<number>(Date.now());
-  useEffect(() => { deltaCursor.current = Date.now(); }, [cacheKey]);
-  useEffect(() => {
-    if (!activeLojaId || !currentUser) return;
-    const deltaController = new AbortController();
-    let busy = false;
-    const refreshDelta = async () => {
-      if (busy || document.visibilityState !== 'visible') return;
-      const db = getDbClient();
-      if (!db) return;
-      busy = true;
-      const since = deltaCursor.current;
-      const until = Date.now();
-      try {
-        const { data: logs, error } = await db.from('logs_alteracoes_geral')
-          .select('registro_id,operacao,alterado_em')
-          .eq('tabela', 'produtos').eq('loja_id', activeLojaId)
-          .gt('alterado_em', new Date(since).toISOString())
-          .lte('alterado_em', new Date(until).toISOString())
-          .order('alterado_em', { ascending: true }).limit(500).abortSignal(deltaController.signal);
-        if (deltaController.signal.aborted || error || !logs) return;
-        if (logs.length >= 500 || logs.some(l => l.operacao !== 'UPDATE')) {
-          await loadInitialData(true);
-        } else if (logs.length) {
-          const ids = [...new Set(logs.map(l => l.registro_id))];
-          const { data: rows, error: rowsError } = await db.from('produtos').select('*')
-            .eq('loja_id', activeLojaId).in('id', ids).abortSignal(deltaController.signal);
-          if (deltaController.signal.aborted || rowsError) return;
-          const updated = new Map((rows || []).map(row => [row.id, mapProductRow(row, activeLojaId)]));
-          setStockItems(previous => {
-            const next = previous.map(item => updated.get(item.id) || item);
-            void setEncryptedCache(cacheKey, { items: next, totalCount, hasMore, page });
-            return next;
-          });
-          setCacheTimestamp(Date.now());
-        }
-        deltaCursor.current = until;
-      } finally { busy = false; }
-    };
-    const timer = window.setInterval(() => { void refreshDelta(); }, 90_000 + Math.floor(Math.random() * 30_000));
-    return () => {
-      deltaController.abort();
-      window.clearInterval(timer);
-    };
-  }, [activeLojaId, cacheKey, currentUser?.id, currentUser?.setor, loadInitialData, totalCount, hasMore, page]);
-
-  // Carregamento contínuo durante a rolagem com elemento de loading de cerca de 1 segundo
-  const loadMoreItems = useCallback(async () => {
-    if (nextPageRequest.current || isLoadingInitial || !hasMore || !activeLojaId) return;
-    const controller = new AbortController();
-    nextPageRequest.current = controller;
-    setStockError(null);
-    setIsLoadingMore(true);
-
-    const nextPage = page + 1;
-
-    try {
-      // Carrega imediatamente; sem atraso artificial. O tempo real depende da rede.
-      const res = await fetchStockPaginatedFromSupabase({
-          lojaId: activeLojaId,
-          signal: controller.signal,
-          codigoFornecedor: effectiveSupplierCode,
-          nomeFornecedor: nomeFornecedorPromotor,
-          page: nextPage,
-          pageSize: 50,
-          searchTerm: debouncedSearchTerm,
-          category: selectedCategory,
-          department: selectedDepartment,
-          sortBy,
-          onlyRuptures: false,
-        });
-
-      if (controller.signal.aborted) return;
-      mergeProductsInMemory(res.items);
-      setStockItems(prev => {
-        const existingIds = new Set(prev.map(p => p.id));
-        const uniqueIncoming = res.items.filter(p => !existingIds.has(p.id));
-        const combined = [...prev, ...uniqueIncoming];
-
-        // Atualiza cache criptografado com o conjunto acumulado
-        setEncryptedCache(cacheKey, {
-          items: combined,
-          totalCount: res.totalCount,
-          hasMore: res.hasMore,
-          page: nextPage,
-        });
-
-        return combined;
-      });
-
-      setTotalCount(res.totalCount);
-      setHasMore(res.hasMore);
-      setPage(nextPage);
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        console.warn('Erro ao carregar mais itens:', err);
-        setStockError('more');
-      }
-    } finally {
-      if (nextPageRequest.current === controller) {
-        nextPageRequest.current = null;
-        if (!controller.signal.aborted) setIsLoadingMore(false);
-      }
-    }
-  }, [isLoadingInitial, hasMore, activeLojaId, page, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy, cacheKey, effectiveSupplierCode, nomeFornecedorPromotor]);
+  const searchIndex = useMemo(() => catalog.map(p => ({ p, compiled: compileSearchEntry(p) })), [catalog]);
+  const ranked = useMemo(() => {
+    const term = debouncedSearchTerm.trim();
+    const entries = searchIndex.filter(({p}) => (selectedCategory === 'all' || p.category === selectedCategory) &&
+      (selectedDepartment === 'all' || (p.department || 'Outros') === selectedDepartment))
+      .map(({p, compiled}) => ({ p, score: term ? scoreProductSearchMatch(p, term, compiled) : 1 })).filter(e => e.score > 0);
+    entries.sort((a,b) => {
+      if (sortBy === 'qtd-desc') return b.p.stock - a.p.stock;
+      if (sortBy === 'qtd-asc') return a.p.stock - b.p.stock;
+      if (sortBy === 'name-asc') return a.p.name.localeCompare(b.p.name, 'pt-BR');
+      if (sortBy === 'name-desc') return b.p.name.localeCompare(a.p.name, 'pt-BR');
+      if (sortBy === 'forn-asc') return (a.p.supplierCode || '').localeCompare(b.p.supplierCode || '', 'pt-BR');
+      return term ? b.score - a.score : (b.p.lastUpdated || '').localeCompare(a.p.lastUpdated || '');
+    });
+    return entries.map(e => e.p);
+  }, [searchIndex, debouncedSearchTerm, selectedCategory, selectedDepartment, sortBy]);
+  useEffect(() => setPage(0), [debouncedSearchTerm, selectedCategory, selectedDepartment, selectedBrand, sortBy]);
+  const totalCount = ranked.length;
+  const stockItems = useMemo(() => ranked.slice(0, (page + 1) * 50), [ranked, page]);
+  const hasMore = stockItems.length < totalCount;
+  const loadMoreItems = useCallback(() => setPage(p => p + 1), []);
 
   // Observer do elemento sentinela no fim da lista
   const observerTargetRef = useRef<HTMLDivElement | null>(null);
@@ -385,7 +318,7 @@ export const EstoqueTab: React.FC = () => {
   const handleConfirmDelete = () => {
     if (productToDelete) {
       setStockItems(prev => prev.filter(p => p.id !== productToDelete.id));
-      setTotalCount(prev => Math.max(0, prev - 1));
+
       removeProduct(productToDelete.id);
       invalidateStockCache(activeLojaId);
       setProductToDelete(null);
@@ -399,15 +332,19 @@ export const EstoqueTab: React.FC = () => {
   };
 
   // Classificação automática de marca e categoria comercial + hidratação de preços salvos
+  const classificationCache = useRef(new Map<string, ReturnType<typeof autoClassifyProduct>>());
+  useEffect(() => { classificationCache.current.clear(); }, [activeLojaId]);
   const enrichedStockItems = useMemo(() => {
     const metaMap = activeLojaId ? loadProductMetaMap(activeLojaId) : {};
-    return stockItems.map(item => {
+    return ranked.map(item => {
       const meta = metaMap[item.id];
-      const classified = autoClassifyProduct(
-        item.name,
-        meta?.department || item.department,
-        meta?.brand || item.brand
-      );
+      const key = JSON.stringify([item.name, meta?.department || item.department, meta?.brand || item.brand]);
+      let classified = classificationCache.current.get(key);
+      if (!classified) {
+        classified = autoClassifyProduct(item.name, meta?.department || item.department, meta?.brand || item.brand);
+        if (classificationCache.current.size >= 20000) classificationCache.current.clear();
+        classificationCache.current.set(key, classified);
+      }
       return {
         ...item,
         price: typeof meta?.price === 'number' && meta.price >= 0 ? meta.price : item.price,
@@ -424,7 +361,7 @@ export const EstoqueTab: React.FC = () => {
         department: meta?.department || item.department || classified.department,
       };
     });
-  }, [stockItems, activeLojaId]);
+  }, [ranked, activeLojaId]);
 
   const detectedBrands = useMemo(() => {
     const counts = new Map<string, number>();
@@ -453,11 +390,11 @@ export const EstoqueTab: React.FC = () => {
       if (selectedBrand !== 'all' && (p.brand || 'Outras Marcas') !== selectedBrand) return false;
       if (selectedDepartment !== 'all' && (p.department || 'Outros') !== selectedDepartment) return false;
       return true;
-    });
-  }, [enrichedStockItems, selectedBrand, selectedDepartment]);
+    }).slice(0, (page + 1) * 50);
+  }, [enrichedStockItems, selectedBrand, selectedDepartment, page]);
 
   return (
-    <div className="space-y-4 animate-in fade-in duration-300">
+    <div className="space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
         <div>
@@ -716,7 +653,7 @@ export const EstoqueTab: React.FC = () => {
                 <span>Não foi possível carregar {stockError === 'more' ? 'mais produtos' : 'o estoque'}.</span>
                 <button type="button" className="font-bold text-emerald-600" onClick={() => {
                   if (stockError === 'more') void loadMoreItems();
-                  else void loadInitialData(true);
+                  else void loadInitialData();
                 }}>Tentar novamente</button>
               </div>
             )}
@@ -839,14 +776,14 @@ export const EstoqueTab: React.FC = () => {
         isOpen={isModalOpen}
         onClose={() => {
           setIsModalOpen(false);
-          loadInitialData(true);
+          loadInitialData();
         }}
       />
       <ImportSpreadsheetModal
         isOpen={isSpreadsheetModalOpen}
         onClose={() => {
           setIsSpreadsheetModalOpen(false);
-          loadInitialData(true);
+          loadInitialData();
         }}
       />
       <ProductDetailModal
@@ -854,7 +791,7 @@ export const EstoqueTab: React.FC = () => {
         product={selectedProductForDetail}
         onClose={() => {
           setSelectedProductForDetail(null);
-          loadInitialData(true);
+          loadInitialData();
         }}
       />
     </div>
