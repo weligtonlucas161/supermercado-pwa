@@ -27,6 +27,7 @@ import {
   getPasskeyDeviceInfo,
   isEmbeddedIframe,
   listPasskeyDetails,
+  normalizePasskeyMatricula,
   type PasskeyCredentialSummary,
   PasskeyDeviceInfo,
   PasskeyError,
@@ -57,6 +58,7 @@ export const ConfiguracoesTab: React.FC = () => {
   } | null>(null);
   const [passkeyRefresh, setPasskeyRefresh] = useState(0);
   const userId = currentUser?.id;
+  const userMatricula = currentUser?.matricula;
   const accountPasskeys = passkeys?.userId === userId ? passkeys : null;
   const passkeyCount = accountPasskeys?.items.length ?? 0;
   const [passkeyBusy, setPasskeyBusy] = useState(false);
@@ -65,10 +67,15 @@ export const ConfiguracoesTab: React.FC = () => {
     message: string;
     hintMode?: 'none' | 'current' | 'official';
   } | null>(null);
-  const [linkedDevice, setLinkedDevice] = useState<PasskeyDeviceInfo | null>(() => getPasskeyDeviceInfo());
+  const [linkedDevice, setLinkedDevice] = useState<PasskeyDeviceInfo | null>(() => getPasskeyDeviceInfo(userMatricula));
   const inIframe = isEmbeddedIframe();
   const safeExternalUrl = typeof window !== 'undefined' ? validateSafeHttpUrl(window.location.href) : null;
   const safeOfficialUrl = validateSafeHttpUrl(PUBLIC_PASSKEY_APP_URL);
+
+  useEffect(() => {
+    setLinkedDevice(getPasskeyDeviceInfo(userMatricula));
+    setPasskeyNotice(null);
+  }, [userId, userMatricula]);
 
   useEffect(() => {
     let active = true;
@@ -79,34 +86,40 @@ export const ConfiguracoesTab: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId) {
+      setPasskeys(null);
+      return;
+    }
     let active = true;
-    void listPasskeyDetails()
+    setPasskeys(null);
+    void listPasskeyDetails({ userId, matricula: userMatricula })
       .then(({ items }) => {
         if (active) setPasskeys({ userId, items });
       })
       .catch(error => {
         if (!active) return;
-        const message = error instanceof PasskeyError && error.code === 'ORIGIN_NOT_AUTHORIZED'
-          ? error.message
-          : 'Não foi possível carregar as chaves cadastradas.';
+        const message =
+          error instanceof PasskeyError &&
+          (error.code === 'ORIGIN_NOT_AUTHORIZED' || error.code === 'SESSION_INVALID')
+            ? error.message
+            : 'Não foi possível carregar as chaves cadastradas.';
         setPasskeys({ userId, items: [], error: message });
       });
     return () => { active = false; };
-  }, [userId, passkeyRefresh]);
+  }, [userId, userMatricula, passkeyRefresh]);
 
   const handleRegisterPasskey = async () => {
     if (isCollectorDevice() || passkeyBusy || passkeySupport !== 'available') return;
     setPasskeyBusy(true);
     setPasskeyNotice(null);
     try {
-      await registerPasskey(currentUser?.matricula);
+      await registerPasskey(currentUser?.matricula, currentUser?.id);
       if (currentUser?.id) {
         localStorage.setItem(`superpwa_passkey_prompt_${currentUser.id}`, 'enabled');
       }
       if (currentUser?.matricula) {
         setPasskeyDeviceInfo(currentUser.matricula);
-        setLinkedDevice(getPasskeyDeviceInfo());
+        setLinkedDevice(getPasskeyDeviceInfo(currentUser.matricula));
       }
       setPasskeyRefresh(value => value + 1);
       triggerScanBeep(true);
@@ -140,7 +153,7 @@ export const ConfiguracoesTab: React.FC = () => {
   };
 
   const handleUnlinkDevice = () => {
-    clearLastPasskeyMatricula();
+    clearLastPasskeyMatricula(currentUser?.matricula);
     setLinkedDevice(null);
     setPasskeyNotice({
       type: 'success',
@@ -375,7 +388,9 @@ export const ConfiguracoesTab: React.FC = () => {
             </div>
           )}
 
-          {linkedDevice && (
+          {linkedDevice &&
+            userMatricula &&
+            normalizePasskeyMatricula(linkedDevice.matricula) === normalizePasskeyMatricula(userMatricula) && (
             <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs flex items-center justify-between gap-2 flex-wrap">
               <span className="font-semibold text-emerald-800 dark:text-emerald-300">
                 Atalho de login vinculado neste aparelho: <strong className="font-mono">{linkedDevice.matricula}</strong>

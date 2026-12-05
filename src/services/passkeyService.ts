@@ -4,6 +4,7 @@ import { sanitizeIdentifier, sanitizeText } from '../utils/security';
 
 const LAST_PASSKEY_MATRICULA_KEY = 'superpwa_last_passkey_matricula';
 const DEVICE_PASSKEY_INFO_KEY = 'superpwa_passkey_device_info';
+const DEVICE_PASSKEY_INFO_MAP_KEY = 'superpwa_passkey_device_links';
 const PENDING_PASSKEY_LINK_KEY = 'superpwa_pending_passkey_link';
 const PASSKEY_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -41,6 +42,15 @@ export interface PasskeyCredentialSummary {
   createdAt?: string;
   deviceName?: string;
   transports?: string[];
+}
+
+export interface ExpectedPasskeyUser {
+  userId?: string;
+  matricula?: string;
+}
+
+export function normalizePasskeyMatricula(value?: string): string {
+  return sanitizeIdentifier(value || '', 64).replace(/^@/, '').toLowerCase();
 }
 
 const b64ToArrayBuffer = (value: string): ArrayBuffer => {
@@ -198,26 +208,30 @@ export async function supportsPlatformDeviceUnlock(): Promise<boolean> {
   }
 }
 
-export function getLastPasskeyMatricula(): string {
+function readDevicePasskeyMap(): Record<string, PasskeyDeviceInfo> {
   try {
-    return sanitizeIdentifier(localStorage.getItem(LAST_PASSKEY_MATRICULA_KEY) || '', 64);
-  } catch {
-    return '';
-  }
-}
-
-export function setLastPasskeyMatricula(matricula?: string): void {
-  try {
-    const clean = sanitizeIdentifier(matricula || '', 64);
-    if (clean) {
-      localStorage.setItem(LAST_PASSKEY_MATRICULA_KEY, clean);
+    const raw = localStorage.getItem(DEVICE_PASSKEY_INFO_MAP_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<PasskeyDeviceInfo>>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const map: Record<string, PasskeyDeviceInfo> = {};
+    for (const [key, entry] of Object.entries(parsed)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const cleanMat = sanitizeIdentifier(entry.matricula || '', 64);
+      const normKey = normalizePasskeyMatricula(cleanMat || key);
+      if (!cleanMat || !normKey) continue;
+      map[normKey] = {
+        matricula: cleanMat,
+        linkedAt: typeof entry.linkedAt === 'string' ? entry.linkedAt : '',
+      };
     }
+    return map;
   } catch {
-    // ignore storage errors
+    return {};
   }
 }
 
-export function getPasskeyDeviceInfo(): PasskeyDeviceInfo | null {
+function readLegacyDevicePasskeyInfo(): PasskeyDeviceInfo | null {
   try {
     const raw = localStorage.getItem(DEVICE_PASSKEY_INFO_KEY);
     if (raw) {
@@ -230,8 +244,37 @@ export function getPasskeyDeviceInfo(): PasskeyDeviceInfo | null {
         };
       }
     }
-    const legacyMat = getLastPasskeyMatricula();
+    const legacyMat = sanitizeIdentifier(localStorage.getItem(LAST_PASSKEY_MATRICULA_KEY) || '', 64);
     return legacyMat ? { matricula: legacyMat, linkedAt: '' } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getLastPasskeyMatricula(expectedMatricula?: string): string {
+  const info = getPasskeyDeviceInfo(expectedMatricula);
+  return info?.matricula || '';
+}
+
+export function setLastPasskeyMatricula(matricula?: string): void {
+  setPasskeyDeviceInfo(matricula);
+}
+
+export function getPasskeyDeviceInfo(expectedMatricula?: string): PasskeyDeviceInfo | null {
+  const expectedNorm = normalizePasskeyMatricula(expectedMatricula);
+  if (!expectedNorm) return null;
+
+  try {
+    const map = readDevicePasskeyMap();
+    if (map[expectedNorm]) {
+      return map[expectedNorm];
+    }
+
+    const legacy = readLegacyDevicePasskeyInfo();
+    if (legacy && normalizePasskeyMatricula(legacy.matricula) === expectedNorm) {
+      return legacy;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -239,22 +282,51 @@ export function getPasskeyDeviceInfo(): PasskeyDeviceInfo | null {
 
 export function setPasskeyDeviceInfo(matricula?: string): void {
   const clean = sanitizeIdentifier(matricula || '', 64);
-  if (!clean) return;
+  const norm = normalizePasskeyMatricula(clean);
+  if (!clean || !norm) return;
   try {
-    setLastPasskeyMatricula(clean);
-    localStorage.setItem(
-      DEVICE_PASSKEY_INFO_KEY,
-      JSON.stringify({ matricula: clean, linkedAt: new Date().toISOString() })
-    );
+    const map = readDevicePasskeyMap();
+    const legacy = readLegacyDevicePasskeyInfo();
+    if (legacy) {
+      const legacyNorm = normalizePasskeyMatricula(legacy.matricula);
+      if (legacyNorm && !map[legacyNorm]) {
+        map[legacyNorm] = legacy;
+      }
+    }
+    map[norm] = { matricula: clean, linkedAt: new Date().toISOString() };
+    localStorage.setItem(DEVICE_PASSKEY_INFO_MAP_KEY, JSON.stringify(map));
+    localStorage.removeItem(LAST_PASSKEY_MATRICULA_KEY);
+    localStorage.removeItem(DEVICE_PASSKEY_INFO_KEY);
   } catch {
     // ignore storage errors
   }
 }
 
-export function clearLastPasskeyMatricula(): void {
+export function clearLastPasskeyMatricula(matricula?: string): void {
   try {
-    localStorage.removeItem(LAST_PASSKEY_MATRICULA_KEY);
-    localStorage.removeItem(DEVICE_PASSKEY_INFO_KEY);
+    const targetNorm = normalizePasskeyMatricula(matricula);
+    if (!targetNorm) {
+      localStorage.removeItem(LAST_PASSKEY_MATRICULA_KEY);
+      localStorage.removeItem(DEVICE_PASSKEY_INFO_KEY);
+      localStorage.removeItem(DEVICE_PASSKEY_INFO_MAP_KEY);
+      return;
+    }
+
+    const map = readDevicePasskeyMap();
+    if (map[targetNorm]) {
+      delete map[targetNorm];
+      if (Object.keys(map).length === 0) {
+        localStorage.removeItem(DEVICE_PASSKEY_INFO_MAP_KEY);
+      } else {
+        localStorage.setItem(DEVICE_PASSKEY_INFO_MAP_KEY, JSON.stringify(map));
+      }
+    }
+
+    const legacy = readLegacyDevicePasskeyInfo();
+    if (legacy && normalizePasskeyMatricula(legacy.matricula) === targetNorm) {
+      localStorage.removeItem(LAST_PASSKEY_MATRICULA_KEY);
+      localStorage.removeItem(DEVICE_PASSKEY_INFO_KEY);
+    }
   } catch {
     // ignore storage errors
   }
@@ -333,26 +405,84 @@ function mapWebAuthnError(err: unknown, mode: 'create' | 'get'): PasskeyError {
   );
 }
 
-async function ensureActiveSession(): Promise<string> {
+interface VerifiedPasskeySession {
+  accessToken: string;
+  authUserId: string;
+  userId?: string;
+  matricula?: string;
+}
+
+async function ensureActiveSession(expectedUser?: ExpectedPasskeyUser): Promise<VerifiedPasskeySession> {
   const db = getDbClient();
   if (!db) throw new PasskeyError('UNKNOWN', 'Servidor indisponível.');
+
+  let accessToken = '';
+  let sessionAuthUserId = '';
 
   const { data } = await db.auth.getSession();
   if (data.session?.access_token) {
     const expiresAt = (data.session.expires_at ?? 0) * 1000;
     if (!expiresAt || expiresAt - Date.now() > 30_000) {
-      return data.session.access_token;
+      accessToken = data.session.access_token;
+      sessionAuthUserId = data.session.user?.id || '';
     }
   }
 
-  const { data: refreshed, error } = await db.auth.refreshSession();
-  if (error || !refreshed.session?.access_token) {
-    throw new PasskeyError(
-      'SESSION_INVALID',
-      'Sua sessão de segurança não está ativa no servidor. Entre novamente com matrícula e senha para vincular a chave de acesso.'
-    );
+  if (!accessToken) {
+    const { data: refreshed, error } = await db.auth.refreshSession();
+    if (error || !refreshed.session?.access_token) {
+      throw new PasskeyError(
+        'SESSION_INVALID',
+        'Sua sessão de segurança não está ativa no servidor. Entre novamente com matrícula e senha para vincular a chave de acesso.'
+      );
+    }
+    accessToken = refreshed.session.access_token;
+    sessionAuthUserId = refreshed.session.user?.id || '';
   }
-  return refreshed.session.access_token;
+
+  if (expectedUser?.userId || expectedUser?.matricula) {
+    const { data: authUserResult, error: authUserError } = await db.auth.getUser(accessToken);
+    const verifiedAuthUserId = authUserResult?.user?.id || sessionAuthUserId;
+    if (authUserError || !verifiedAuthUserId) {
+      throw new PasskeyError(
+        'SESSION_INVALID',
+        'Sua sessão de segurança expirou no servidor. Entre novamente com matrícula e senha para continuar.'
+      );
+    }
+
+    const { data: profile, error: profileError } = await db
+      .from('usuarios')
+      .select('id, matricula')
+      .eq('auth_user_id', verifiedAuthUserId)
+      .eq('ativo', true)
+      .maybeSingle();
+
+    const profileId = profile?.id ? String(profile.id) : '';
+    const profileMatricula = profile?.matricula ? String(profile.matricula) : '';
+    const userIdMatches = !expectedUser.userId || profileId === String(expectedUser.userId);
+    const matriculaMatches =
+      !expectedUser.matricula ||
+      normalizePasskeyMatricula(profileMatricula) === normalizePasskeyMatricula(expectedUser.matricula);
+
+    if (profileError || !profile || !userIdMatches || !matriculaMatches) {
+      throw new PasskeyError(
+        'SESSION_INVALID',
+        'A sessão ativa não corresponde ao usuário conectado. Entre novamente para gerenciar apenas suas chaves de acesso.'
+      );
+    }
+
+    return {
+      accessToken,
+      authUserId: verifiedAuthUserId,
+      userId: profileId,
+      matricula: profileMatricula,
+    };
+  }
+
+  return {
+    accessToken,
+    authUserId: sessionAuthUserId,
+  };
 }
 
 async function invoke(
@@ -449,12 +579,15 @@ async function invoke(
   return (payload || {}) as Record<string, any>;
 }
 
-export async function registerPasskey(matriculaHint?: string): Promise<void> {
+export async function registerPasskey(matriculaHint?: string, userIdHint?: string): Promise<void> {
   if (!supportsPasskeys()) {
     throw new PasskeyError('UNSUPPORTED', 'Seu navegador não oferece suporte a chaves de acesso.');
   }
 
-  const accessToken = await ensureActiveSession();
+  const session = await ensureActiveSession(
+    matriculaHint || userIdHint ? { matricula: matriculaHint, userId: userIdHint } : undefined
+  );
+  const accessToken = session.accessToken;
 
   const { options } = await invoke('register-options', {}, accessToken);
   if (!options?.challenge || !options?.user?.id) {
@@ -497,8 +630,9 @@ export async function registerPasskey(matriculaHint?: string): Promise<void> {
   }
 
   await invoke('register-verify', { credential: serializeRegistrationCredential(credential) }, accessToken);
-  if (matriculaHint) {
-    setPasskeyDeviceInfo(matriculaHint);
+  const effectiveMatricula = session.matricula || matriculaHint;
+  if (effectiveMatricula) {
+    setPasskeyDeviceInfo(effectiveMatricula);
   }
 }
 
@@ -617,22 +751,70 @@ export async function authenticateWithPasskey(
   };
 }
 
-export async function listPasskeyDetails(): Promise<{ count: number; items: PasskeyCredentialSummary[] }> {
-  const accessToken = await ensureActiveSession();
-  const result = await invoke('list', {}, accessToken);
+function matchesPasskeyOwner(
+  entry: Record<string, unknown>,
+  session: VerifiedPasskeySession,
+  expectedUser?: ExpectedPasskeyUser
+): boolean {
+  if (entry.auth_user_id != null && String(entry.auth_user_id).trim() && session.authUserId) {
+    if (String(entry.auth_user_id) !== session.authUserId) return false;
+  }
+  if (entry.user_id != null && String(entry.user_id).trim()) {
+    const val = String(entry.user_id);
+    const expectedProfileId = session.userId || expectedUser?.userId;
+    const matchesAuth = Boolean(session.authUserId && val === session.authUserId);
+    const matchesProfile = Boolean(expectedProfileId && val === expectedProfileId);
+    if ((session.authUserId || expectedProfileId) && !matchesAuth && !matchesProfile) {
+      return false;
+    }
+  }
+  if (entry.usuario_id != null && String(entry.usuario_id).trim()) {
+    const expectedProfileId = session.userId || expectedUser?.userId;
+    if (expectedProfileId && String(entry.usuario_id) !== expectedProfileId) {
+      return false;
+    }
+  }
+  if (typeof entry.matricula === 'string' && entry.matricula.trim()) {
+    const expectedNorm = normalizePasskeyMatricula(session.matricula || expectedUser?.matricula);
+    if (expectedNorm && normalizePasskeyMatricula(entry.matricula) !== expectedNorm) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function listPasskeyDetails(
+  expectedUser?: ExpectedPasskeyUser
+): Promise<{ count: number; items: PasskeyCredentialSummary[] }> {
+  const session = await ensureActiveSession(expectedUser);
+  const result = await invoke('list', {}, session.accessToken);
   const rawList = Array.isArray(result.credentials) ? result.credentials : [];
-  const items: PasskeyCredentialSummary[] = rawList.map((entry: Record<string, unknown>, idx: number) => ({
-    id: String(entry?.id || entry?.credential_id || `key-${idx + 1}`),
-    createdAt: typeof entry?.created_at === 'string' ? entry.created_at : undefined,
-    deviceName: typeof entry?.device_name === 'string' ? sanitizeText(entry.device_name, 80) : undefined,
-    transports: Array.isArray(entry?.transports)
-      ? entry.transports.filter((t): t is string => typeof t === 'string')
-      : undefined,
-  }));
+  const seenIds = new Set<string>();
+  const items: PasskeyCredentialSummary[] = [];
+
+  rawList.forEach((rawEntry: unknown, idx: number) => {
+    if (!rawEntry || typeof rawEntry !== 'object') return;
+    const entry = rawEntry as Record<string, unknown>;
+    if (!matchesPasskeyOwner(entry, session, expectedUser)) return;
+
+    const id = String(entry.id || entry.credential_id || `key-${idx + 1}`);
+    if (seenIds.has(id)) return;
+    seenIds.add(id);
+
+    items.push({
+      id,
+      createdAt: typeof entry.created_at === 'string' ? entry.created_at : undefined,
+      deviceName: typeof entry.device_name === 'string' ? sanitizeText(entry.device_name, 80) : undefined,
+      transports: Array.isArray(entry.transports)
+        ? entry.transports.filter((t): t is string => typeof t === 'string')
+        : undefined,
+    });
+  });
+
   return { count: items.length, items };
 }
 
-export async function listPasskeys(): Promise<number> {
-  const { count } = await listPasskeyDetails();
+export async function listPasskeys(expectedUser?: ExpectedPasskeyUser): Promise<number> {
+  const { count } = await listPasskeyDetails(expectedUser);
   return count;
 }

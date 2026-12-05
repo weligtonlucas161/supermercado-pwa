@@ -75,7 +75,7 @@ export function PasskeyEnrollmentModal({
       }
 
       try {
-        const count = await listPasskeys();
+        const count = await listPasskeys({ userId, matricula });
         if (cancelled) return;
         setExistingCount(count);
         if (count === 0 || forcePrompt) {
@@ -119,7 +119,7 @@ export function PasskeyEnrollmentModal({
     setError('');
     setExternalHintMode('none');
     try {
-      await registerPasskey(matricula);
+      await registerPasskey(matricula, userId);
       localStorage.setItem(`superpwa_passkey_prompt_${userId}`, 'enabled');
       if (matricula) setPasskeyDeviceInfo(matricula);
       setSuccess(true);

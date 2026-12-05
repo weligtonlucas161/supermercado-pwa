@@ -68,7 +68,7 @@ export function SecurityEnrollment({ userId, matricula, oauthError, onLogout, ch
         if (profileError || !profile) throw new Error();
         if (!active) return;
         setVerifiedProfile(userId);
-        const count = await listPasskeys();
+        const count = await listPasskeys({ userId, matricula });
         if (active) setStatus({
           google: Boolean(data.user.identities?.some(identity => identity.provider === 'google')),
           passkey: count > 0,
@@ -260,7 +260,7 @@ export function SecurityEnrollment({ userId, matricula, oauthError, onLogout, ch
                       disabled={busy}
                       onClick={() => void perform(async () => {
                         try {
-                          await registerPasskey(matricula);
+                          await registerPasskey(matricula, userId);
                           recheck();
                         } finally {
                           setBusy(false);
