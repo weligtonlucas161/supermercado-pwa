@@ -27,6 +27,7 @@ import {
   getPasskeyDeviceInfo,
   isEmbeddedIframe,
   listPasskeyDetails,
+  type PasskeyCredentialSummary,
   PasskeyDeviceInfo,
   PasskeyError,
   PUBLIC_PASSKEY_APP_URL,
@@ -48,9 +49,16 @@ export const ConfiguracoesTab: React.FC = () => {
     storeColor
   } = useApp();
 
-  // Detecção não invasiva + leitura da quantidade de chaves cadastradas
   const [passkeySupport, setPasskeySupport] = useState<'checking' | 'available' | 'unavailable'>('checking');
-  const [passkeyCount, setPasskeyCount] = useState<number | null>(null);
+  const [passkeys, setPasskeys] = useState<{
+    userId: string;
+    items: PasskeyCredentialSummary[];
+    error?: string;
+  } | null>(null);
+  const [passkeyRefresh, setPasskeyRefresh] = useState(0);
+  const userId = currentUser?.id;
+  const accountPasskeys = passkeys?.userId === userId ? passkeys : null;
+  const passkeyCount = accountPasskeys?.items.length ?? 0;
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyNotice, setPasskeyNotice] = useState<{
     type: 'success' | 'error';
@@ -64,35 +72,28 @@ export const ConfiguracoesTab: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    const check = async () => {
-      const available = await supportsPlatformDeviceUnlock();
-      if (!active) return;
-      if (!available) {
-        setPasskeySupport('unavailable');
-        return;
-      }
-      setPasskeySupport('available');
-      if (currentUser?.id) {
-        try {
-          const { count } = await listPasskeyDetails();
-          if (active) setPasskeyCount(count);
-        } catch (err) {
-          if (active) {
-            setPasskeyCount(null);
-            if (err instanceof PasskeyError && err.code === 'ORIGIN_NOT_AUTHORIZED') {
-              setPasskeyNotice({
-                type: 'error',
-                message: err.message,
-                hintMode: 'official',
-              });
-            }
-          }
-        }
-      }
-    };
-    void check();
+    void supportsPlatformDeviceUnlock().then(available => {
+      if (active) setPasskeySupport(available ? 'available' : 'unavailable');
+    });
     return () => { active = false; };
-  }, [currentUser?.id]);
+  }, []);
+
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    void listPasskeyDetails()
+      .then(({ items }) => {
+        if (active) setPasskeys({ userId, items });
+      })
+      .catch(error => {
+        if (!active) return;
+        const message = error instanceof PasskeyError && error.code === 'ORIGIN_NOT_AUTHORIZED'
+          ? error.message
+          : 'Não foi possível carregar as chaves cadastradas.';
+        setPasskeys({ userId, items: [], error: message });
+      });
+    return () => { active = false; };
+  }, [userId, passkeyRefresh]);
 
   const handleRegisterPasskey = async () => {
     if (isCollectorDevice() || passkeyBusy || passkeySupport !== 'available') return;
@@ -107,8 +108,7 @@ export const ConfiguracoesTab: React.FC = () => {
         setPasskeyDeviceInfo(currentUser.matricula);
         setLinkedDevice(getPasskeyDeviceInfo());
       }
-      const { count } = await listPasskeyDetails().catch(() => ({ count: (passkeyCount ?? 0) + 1, items: [] }));
-      setPasskeyCount(count);
+      setPasskeyRefresh(value => value + 1);
       triggerScanBeep(true);
       setPasskeyNotice({
         type: 'success',
@@ -311,13 +311,13 @@ export const ConfiguracoesTab: React.FC = () => {
                 Chave de acesso (desbloqueio do aparelho)
               </span>
             </div>
-            {typeof passkeyCount === 'number' && (
+            {accountPasskeys && !accountPasskeys.error && (
               <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full border ${
                 passkeyCount > 0
                   ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
               }`}>
-                {passkeyCount > 0 ? `${passkeyCount} chave(s) ativa(s)` : 'Nenhuma chave ativa'}
+                {passkeyCount === 1 ? '1 chave' : `${passkeyCount} chaves`}
               </span>
             )}
           </div>
@@ -329,6 +329,51 @@ export const ConfiguracoesTab: React.FC = () => {
                 ? 'Use a impressão digital, reconhecimento facial ou PIN/senha de desbloqueio do dispositivo para entrar rapidamente na tela de login sem digitar a senha.'
                 : 'Este navegador ou dispositivo não oferece um autenticador de plataforma compatível com chaves de acesso.'}
           </p>
+
+          {userId && (
+            <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-700">
+              <h4 className="text-xs font-bold text-slate-900 dark:text-white">Chaves cadastradas</h4>
+              {!accountPasskeys && <p className="text-xs text-slate-500 dark:text-slate-400">Carregando chaves…</p>}
+              {accountPasskeys?.error && (
+                <div className="space-y-2 text-xs">
+                  <p className="text-slate-600 dark:text-slate-300">{accountPasskeys.error}</p>
+                  <button
+                    type="button"
+                    className="font-bold text-emerald-700 underline dark:text-emerald-300"
+                    onClick={() => {
+                      setPasskeys(null);
+                      setPasskeyRefresh(value => value + 1);
+                    }}
+                  >
+                    Tentar novamente
+                  </button>
+                </div>
+              )}
+              {accountPasskeys && !accountPasskeys.error && (
+                passkeyCount === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Nenhuma chave cadastrada nesta conta.</p>
+                ) : (
+                  <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-700 dark:border-slate-700">
+                    {accountPasskeys.items.map((key, index) => {
+                      const createdAt = key.createdAt ? new Date(key.createdAt) : null;
+                      return (
+                        <li key={key.id} className="break-words px-3 py-2 text-xs">
+                          <p className="font-semibold text-slate-900 dark:text-white">
+                            {key.deviceName || `Chave de acesso ${index + 1}`}
+                          </p>
+                          {createdAt && !Number.isNaN(createdAt.getTime()) && (
+                            <p className="mt-0.5 text-slate-500 dark:text-slate-400">
+                              Cadastrada em <time dateTime={createdAt.toISOString()}>{createdAt.toLocaleDateString('pt-BR')}</time>
+                            </p>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )
+              )}
+            </div>
+          )}
 
           {linkedDevice && (
             <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs flex items-center justify-between gap-2 flex-wrap">
@@ -386,7 +431,7 @@ export const ConfiguracoesTab: React.FC = () => {
             <span>
               {passkeyBusy
                 ? 'Aguardando confirmação no aparelho...'
-                : passkeyCount && passkeyCount > 0
+                : passkeyCount > 0
                   ? 'Vincular outra chave neste aparelho'
                   : 'Ativar e vincular chave neste aparelho'}
             </span>
