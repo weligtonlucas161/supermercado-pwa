@@ -1,3 +1,4 @@
+import {usage} from '../../services/usage';
 import { readAuditParticipation, writeAuditParticipation } from '../../services/auditParticipation';
 import { AUDIT_SESSION_MAX_INACTIVITY_MS } from '../../services/supabaseService';
 import { ValidityModalFrame } from '../modals/ValidityModalFrame';
@@ -184,6 +185,7 @@ export function ValidityAuditPanel({
       setActiveSector('');
       setProduct(null);
       setCode('');
+      usage('interrupted');
       setMessage('A auditoria atingiu o limite de 5 horas.');
     }, Math.max(0, startedMs + AUDIT_SESSION_MAX_INACTIVITY_MS - Date.now()));
     return () => window.clearTimeout(timer);
@@ -559,6 +561,7 @@ export function ValidityAuditPanel({
                 return;
               }
               const nowMs = Date.now();
+              usage('started');
               const selected = chosen.map(item => item.id);
               writeAuditParticipation(auditKey, {
                 type: 'VALIDADE',
@@ -760,6 +763,7 @@ export function ValidityAuditPanel({
               className={primaryAmber}
               onClick={() => {
                 if (readAuditParticipation(auditKey)?.startedAt === startedMs) {
+                  usage(activeProducts.length && pendingCount===0?'validity':'interrupted');
                   writeAuditParticipation(auditKey, null);
                 }
                 setActiveSector('');

@@ -1,3 +1,4 @@
+import {usage} from '../../services/usage';
 import { AuditTutorial, type AuditInterface } from './AuditTutorial';
 import { readAuditParticipation, writeAuditParticipation } from '../../services/auditParticipation';
 import { OperationsPanelHeader } from '../common/OperationsPanelHeader';
@@ -1014,6 +1015,7 @@ export const AuditoriaTab: React.FC = () => {
     });
     setSessionParticipants([creatorName]);
     setShowStartSessionPopup(true);
+    usage('started');
     setIsAuditing(true);
     setIsInventoryLocked(tipo === 'INVENTARIO');
     setIsContinuousCameraActive(true);
@@ -1388,6 +1390,7 @@ export const AuditoriaTab: React.FC = () => {
         } else if (isSessionCreator) {
           void handleFinishAndSaveAudit(true);
         } else {
+          usage('interrupted');
           stopScanning();
           setIsAuditing(false);
           setIsInventoryLocked(false);
@@ -2223,7 +2226,7 @@ export const AuditoriaTab: React.FC = () => {
                     {sessionTipo === 'PRESENCA' && (
                       <button
                         type="button"
-                        onClick={() => setIsAuditing(false)}
+                        onClick={() => { usage('interrupted'); setIsAuditing(false); }}
                         className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                       >
                         Pausar / Sair

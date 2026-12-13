@@ -1,3 +1,4 @@
+import {captureUsage} from '../services/usage';
 import { completeGoogleAuth } from '../services/googleAuth';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { 
@@ -1023,11 +1024,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const scoped = offlineQueue.filter(action => action.ownerId === ownerId && action.lojaId === lojaId);
     if (!scoped.length) return;
     queueSyncInProgress.current = true;
+    const record=captureUsage(), start=performance.now();
+    let failed=true;
     try {
       const completed = new Set(await syncOfflineQueueToSupabase(scoped, lojaId, ownerId));
+      failed=completed.size!==scoped.length;
       if (!completed.size) return;
       setOfflineQueue(current => current.filter(action => !completed.has(action.id)));
     } finally {
+      record('sync',performance.now()-start,failed);
       queueSyncInProgress.current = false;
     }
   }, [currentUser?.id, currentUser?.loja_id, effectiveOnline, isAuthenticated, offlineQueue, operator.loja_id]);

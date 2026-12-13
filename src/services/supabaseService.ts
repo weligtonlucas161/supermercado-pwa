@@ -466,7 +466,7 @@ export async function loadAuthenticatedUser(
     return { success: false, message: 'Acesso não autorizado para esta matrícula.' };
   }
   const dbCargo = String(userData.cargo || 'operador').toLowerCase();
-  const mappedCargo = dbCargo.includes('saas') ? 'saas_admin' :
+  const mappedCargo = dbCargo === 'saas_admin' ? 'saas_admin' :
     dbCargo.includes('gerente') ? 'gerente' :
     dbCargo.trim() === 'promotor' ? 'promotor' : 'operador';
   return {

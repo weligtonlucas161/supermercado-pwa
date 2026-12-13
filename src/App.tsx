@@ -1,3 +1,4 @@
+import {observeUsage} from './services/usage';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -47,7 +48,8 @@ function AppContent() {
 
   // Telemetria agregada, sem URLs, mensagens de erro ou identificadores pessoais.
   const usageScreen = useRef<string>(activeTab);
-  useEffect(() => { usageScreen.current = activeTab; }, [activeTab]);
+  const tickRef=useRef(()=>{});
+  useEffect(() => { tickRef.current(); usageScreen.current = activeTab; }, [activeTab]);
   const usageRecord = useRef<(metric: string, ms: number, failed?: boolean) => void>(() => {});
   useEffect(() => {
     if (!isAuthenticated || isSaasAdmin || !currentUser?.id) return;
@@ -71,34 +73,50 @@ function AppContent() {
     const onError = () => record('error', 0, true);
     window.addEventListener('error', onError);
     window.addEventListener('unhandledrejection', onError);
-    let observer: PerformanceObserver | undefined;
-    try {
-      observer = new PerformanceObserver(list => {
-        for (const item of list.getEntries()) {
-          const entry = item as PerformanceResourceTiming & { responseStatus?: number };
-          if (!entry.name.includes('/rest/v1/') || entry.name.includes('usage_telemetry')) continue;
-          record('api', entry.duration, (entry.responseStatus || 0) >= 400);
-        }
-      });
-      observer.observe({ entryTypes: ['resource'] });
-    } catch { /* navegador sem suporte */ }
-    const flush = async () => {
-      if (sending || !navigator.onLine || !buckets.size) return;
-      sending = true;
-      const rows = Array.from(buckets.values());
-      buckets.clear();
-      try { await db.from('usage_telemetry').insert(rows); } catch { /* telemetria nunca bloqueia operações */ }
-      finally { sending = false; }
+    const detach = observeUsage((metric,ms=0,failed)=>record(metric,ms,failed));
+    const offline = () => record('offline',0,true);
+    window.addEventListener('offline',offline);
+    record('access',0);
+    let since = document.hidden ? 0 : Date.now();
+    const tick = () => {
+      if (since) record('visible',Date.now()-since);
+      since = document.hidden ? 0 : Date.now();
     };
-    const timer = window.setInterval(() => { void flush(); }, 120000 + Math.random() * 60000);
+    tickRef.current=tick;
+    const heartbeat = window.setInterval(tick,30000);
+    let pending: {rows:Bucket[],id:string,tries:number}|undefined;
+    const flush = async () => {
+      if (sending || !navigator.onLine || (!pending && !buckets.size)) return;
+      sending = true;
+      try {
+        if (!pending) {
+          pending={rows:Array.from(buckets.values()),id:Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),tries:0};
+          buckets.clear();
+        }
+        pending.tries++;
+        const {error}=await db.rpc('saas_collect',{p_user:currentUser.id,p_shop:currentUser.loja_id,batch:pending.rows,p_batch:pending.id});
+        if (!error || error.code==='42501') pending=undefined;
+      } catch { /* falha de rede: repetir no próximo intervalo */ }
+      finally {
+        if(pending && pending.tries>=3) pending=undefined;
+        sending = false;
+      }
+    };
+    const timer = window.setInterval(() => { void flush(); }, 45000 + Math.random() * 10000);
+    const visibility=()=>{tick(); if(document.hidden) void flush()};
+    document.addEventListener('visibilitychange',visibility);
     return () => {
+      tickRef.current=()=>{}; detach();
+      window.clearInterval(heartbeat);
+      document.removeEventListener('visibilitychange',visibility);
+      window.removeEventListener('offline',offline);
       window.clearInterval(timer);
-      observer?.disconnect();
+
       window.removeEventListener('error', onError);
       window.removeEventListener('unhandledrejection', onError);
       usageRecord.current = () => {};
     };
-  }, [isAuthenticated, isSaasAdmin, currentUser?.id]);
+  }, [isAuthenticated, isSaasAdmin, currentUser?.id,currentUser?.loja_id]);
   useEffect(() => {
     if (!isAuthenticated || isSaasAdmin) return;
     const start = performance.now();

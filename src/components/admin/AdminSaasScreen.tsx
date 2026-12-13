@@ -1,3 +1,4 @@
+import {Monitor,Menu,Section} from './Monitor';
 import { requestAccountEmailChange } from '../../services/supabaseService';
 import React, { useState, useEffect } from 'react';
 import { getDbClient } from '../../services/db/client';
@@ -43,7 +44,7 @@ import { useApp } from '../../context/AppContext';
 import { Store, StoreEmployee, SETORES_DE_EQUIPE } from '../../types';
 import { triggerScanBeep } from '../../utils/haptics';
 import { 
-  fetchSaasTelemetry, 
+
   SaasTelemetryData, 
   fetchStoreEmployees, 
   fetchStoreActiveSessions, 
@@ -66,6 +67,19 @@ export const AdminSaasScreen: React.FC = () => {
     isDesktop 
   } = useApp();
 
+  const [allowed,allow]=useState<boolean|null>(null);
+  const [retry,check]=useState(0);
+  useEffect(()=>{
+    let live=true;
+    const verify=async()=>{
+      try {
+        const result=await getDbClient()?.rpc('saas_report',{f:{section:'gate'}});
+        if(live)allow(result?.data===true&&!result.error);
+      }catch{if(live)allow(false)}
+    };
+    void verify();
+    return ()=>{live=false};
+  },[retry]);
   const [ownEmail, setOwnEmail] = useState('');
   const [ownEmailStatus, setOwnEmailStatus] = useState('');
   const [ownEmailBusy, setOwnEmailBusy] = useState(false);
@@ -81,8 +95,8 @@ export const AdminSaasScreen: React.FC = () => {
   const [isDeletingStore, setIsDeletingStore] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'lojas' | 'gerentes' | 'servidor'>('lojas');
-
+  const [activeTab,setActiveTab]=useState<Section>('home');
+  const [shop,setShop]=useState('');
   type UsageRow = { metric: string; screen: string; device: string; samples: number; failures: number; avg_ms: number };
   const [usage, setUsage] = useState<UsageRow[]>([]);
   const [usageStatus, setUsageStatus] = useState('Carregando...');
@@ -96,63 +110,54 @@ export const AdminSaasScreen: React.FC = () => {
       setUsageStatus('');
     } catch { setUsageStatus('Não foi possível consultar os indicadores.'); }
   };
-  useEffect(() => { void loadUsage(); }, []);
-
+  useEffect(()=>{if(activeTab==='general') void loadUsage()},[activeTab]);
   // Telemetria do Servidor SaaS e Consumo por Loja
   const [telemetry, setTelemetry] = useState<SaasTelemetryData | null>(null);
-  const [isLoadingTelemetry, setIsLoadingTelemetry] = useState(false);
+
 
   const loadTelemetry = async () => {
-    setIsLoadingTelemetry(true);
+    if(activeTab!=='lojas')return;
     try {
-      const data = await fetchSaasTelemetry();
-      setTelemetry(data);
+      const reply=await getDbClient()?.rpc('rpc_get_saas_telemetry');
+      setTelemetry(reply?.error ? null : reply?.data ?? null);
     } catch (e) {
       console.warn('Erro ao consultar telemetria:', e);
-    } finally {
-      setIsLoadingTelemetry(false);
+      setTelemetry(null);
     }
   };
 
   useEffect(() => {
-    loadTelemetry();
-    const interval = setInterval(loadTelemetry, 30000);
-    return () => clearInterval(interval);
-  }, [stores.length, employees.length]);
-
-  // Modal de Detalhes da Loja com Hierarquia de Usuários, Senhas e Sessões Ativas
+    if(activeTab==='lojas') void loadTelemetry();
+  },[activeTab,stores.length,employees.length]);
   const [selectedStoreForDetails, setSelectedStoreForDetails] = useState<Store | null>(null);
   const [editingUserLimit, setEditingUserLimit] = useState<number>(15);
   const [isSavingLimit, setIsSavingLimit] = useState(false);
-  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, boolean>>({});
   const [storeActiveSessions, setStoreActiveSessions] = useState<ActiveSession[]>([]);
   const [localStoreEmps, setLocalStoreEmps] = useState<StoreEmployee[]>([]);
   const [isLoadingStoreDetails, setIsLoadingStoreDetails] = useState(false);
 
-  const togglePasswordReveal = (empId: string) => {
-    setRevealedPasswords(prev => ({
-      ...prev,
-      [empId]: !prev[empId]
-    }));
-  };
-
+  const requestId=React.useRef(0);
   const loadStoreDetailsData = async (storeId: string) => {
+    const request=++requestId.current;
     setIsLoadingStoreDetails(true);
     try {
       const [emps, sessions] = await Promise.all([
         fetchStoreEmployees(storeId),
         fetchStoreActiveSessions(storeId),
       ]);
-      setLocalStoreEmps(emps);
-      setStoreActiveSessions(sessions);
+      if(request!==requestId.current) return;
+      setLocalStoreEmps(emps.filter(e=>e.loja_id===storeId));
+      setStoreActiveSessions(sessions.filter(row=>row.loja_id===storeId && Number(row.last_seen)>Date.now()-120000));
     } catch (err) {
       console.warn('Erro ao carregar detalhes da loja:', err);
     } finally {
+      if(request!==requestId.current) return;
       setIsLoadingStoreDetails(false);
     }
   };
 
   const handleOpenStoreDetails = (store: Store) => {
+    setLocalStoreEmps([]); setStoreActiveSessions([]);
     setSelectedStoreForDetails(store);
     setEditingUserLimit(store.limite_usuarios || 15);
     loadStoreDetailsData(store.id);
@@ -426,6 +431,11 @@ export const AdminSaasScreen: React.FC = () => {
     return matchesStore && matchesRole && matchesSearch;
   });
 
+  if(!allowed)return <div className="m-auto p-6 text-center">
+    {allowed===null?'Verificando acesso…':<><p>Não foi possível validar o acesso administrativo.</p>
+    <button className="m-3 font-bold text-rose-600" onClick={()=>{allow(null);check(x=>x+1)}}>Tentar novamente</button>
+    <button onClick={()=>logout()}>Sair</button></>}
+  </div>
   return (
     <div className={`min-h-screen flex flex-col font-sans transition-colors duration-200 ${
       darkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
@@ -442,8 +452,8 @@ export const AdminSaasScreen: React.FC = () => {
                 <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white">
                   Painel do Administrador SaaS
                 </h1>
-                <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30">
-                  Master Servidor
+                <span className="hidden sm:block text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30">
+                  SaaS
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -453,11 +463,6 @@ export const AdminSaasScreen: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="hidden sm:flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-xl bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20">
-              <Globe className="w-3.5 h-3.5 text-rose-500" />
-              <span>Servidor Synk 2026.1 (Red Master)</span>
-            </span>
-
             <button
               onClick={() => logout()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md shadow-rose-600/20 transition cursor-pointer"
@@ -471,7 +476,11 @@ export const AdminSaasScreen: React.FC = () => {
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 space-y-6">
+
+      <div className="mx-auto grid w-full max-w-7xl gap-4 p-3 sm:p-6 grid-cols-1 lg:grid-cols-[215px_minmax(0,1fr)] items-start">
+        <Menu current={activeTab} change={tab=>{setShop('');setActiveTab(tab)}}/>
+        <main className="min-w-0 space-y-4">
+          {activeTab==='settings' && (
         <details className="rounded-xl border border-slate-300 dark:border-slate-700 p-4">
           <summary className="cursor-pointer font-bold">E-mail da minha conta administrativa</summary>
           <form onSubmit={changeOwnEmail} className="mt-3 space-y-2 text-sm">
@@ -481,8 +490,11 @@ export const AdminSaasScreen: React.FC = () => {
             <p role="status">{ownEmailStatus}</p>
           </form>
         </details>
+          )}
+          {!['settings','gerentes','lojas'].includes(activeTab) && <Monitor key={activeTab} section={activeTab} stores={stores} initial={shop}/>}
+          {activeTab==='general' && (
         <details className="rounded-2xl border border-slate-300 dark:border-slate-700 p-4">
-          <summary className="cursor-pointer font-bold">Telemetria de uso e desempenho · últimos 7 dias</summary>
+          <summary className="cursor-pointer font-bold">Histórico anterior sem loja · plataforma inteira · últimos 7 dias</summary>
           <div className="mt-4 space-y-3">
             <p className="text-xs opacity-70">Dados agregados, sem identificação de funcionários. Navegação mede a resposta visual inicial, não o carregamento completo dos dados. API mede requisições REST observadas no navegador.</p>
             <button type="button" onClick={() => void loadUsage()} className="rounded-lg bg-emerald-700 text-white px-3 py-2 text-xs font-bold">Atualizar indicadores</button>
@@ -502,20 +514,7 @@ export const AdminSaasScreen: React.FC = () => {
             </div>
           </div>
         </details>
-        
-        {/* Banner de Isolamento Multi-Tenant */}
-        <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-rose-950 dark:text-rose-200 text-xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <ShieldCheck className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" />
-            <span>
-              <strong>Painel Master de Servidor (SaaS):</strong> Gerenciamento exclusivo de infraestrutura multi-loja. Clique em qualquer card de loja para abrir os detalhes completos, visualizar a hierarquia e consultar senhas de gerentes e funcionários.
-            </span>
-          </div>
-          <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-md bg-rose-500/20 text-rose-700 dark:text-rose-300 shrink-0 hidden md:inline border border-rose-500/30">
-            Multi-Tenant Zero-Knowledge
-          </span>
-        </div>
-
+          )}
         {feedbackMessage && (
           <div className={`p-3 rounded-2xl border text-xs flex items-center justify-between ${
             feedbackMessage.type === 'success' 
@@ -531,140 +530,6 @@ export const AdminSaasScreen: React.FC = () => {
             </button>
           </div>
         )}
-
-        {/* Telemetria de Uso Geral do Servidor SaaS */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-rose-600 dark:text-rose-400 animate-pulse" />
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                Telemetria Geral do Servidor
-              </h3>
-            </div>
-            <button
-              onClick={loadTelemetry}
-              disabled={isLoadingTelemetry}
-              className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline flex items-center gap-1 cursor-pointer"
-              title="Recarregar dados de telemetria do servidor"
-            >
-              <RefreshCw className={`w-3 h-3 ${isLoadingTelemetry ? 'animate-spin' : ''}`} />
-              <span>{isLoadingTelemetry ? 'Atualizando...' : 'Atualizar'}</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
-              <div>
-                <p className="text-[10px] font-bold text-slate-400 uppercase">Lojas SaaS</p>
-                <h3 className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
-                  {telemetry?.server ? telemetry.server.total_stores : stores.length}
-                </h3>
-                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                  {telemetry?.server ? telemetry.server.active_stores : stores.filter(s => s.ativa).length} ativas
-                </span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
-                <Building2 className="w-4 h-4" />
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
-              <div>
-                <p className="text-[10px] font-bold text-slate-400 uppercase">Usuários no Banco</p>
-                <h3 className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
-                  {telemetry?.server ? telemetry.server.total_users : employees.length}
-                </h3>
-                <span className="text-[10px] text-slate-400">
-                  {totalUserCapacity} cota total
-                </span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
-                <Users className="w-4 h-4" />
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
-              <div>
-                <p className="text-[10px] font-bold text-slate-400 uppercase">Itens / Catálogo</p>
-                <h3 className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
-                  {telemetry?.server ? telemetry.server.total_products : 0}
-                </h3>
-                <span className="text-[10px] text-slate-400">cadastrados</span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
-                <Package className="w-4 h-4" />
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
-              <div>
-                <p className="text-[10px] font-bold text-slate-400 uppercase">Sessões Ativas</p>
-                <h3 className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
-                  {telemetry?.server ? telemetry.server.active_sessions : 0}
-                </h3>
-                <span className="text-[10px] text-slate-400">online agora</span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                <Radio className="w-4 h-4" />
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
-              <div>
-                <p className="text-[10px] font-bold text-slate-400 uppercase">Logs & Ações</p>
-                <h3 className="text-xl font-black text-slate-900 dark:text-white mt-0.5">
-                  {telemetry?.server ? telemetry.server.total_logs : 0}
-                </h3>
-                <span className="text-[10px] text-slate-400">registros auditados</span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
-                <FileText className="w-4 h-4" />
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
-              <div>
-                <p className="text-[10px] font-bold text-slate-400 uppercase">Status do Servidor</p>
-                <h3 className="text-xs font-black text-rose-600 dark:text-rose-400 mt-1 flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                  Operacional
-                </h3>
-                <span className="text-[10px] text-slate-400">PostgreSQL + Realtime</span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
-                <HardDrive className="w-4 h-4" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Navegação entre Seções do SaaS */}
-        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
-          <div className="flex gap-2">
-            <button
-              onClick={() => setActiveTab('lojas')}
-              className={`py-2 px-4 rounded-2xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
-                activeTab === 'lojas'
-                  ? 'bg-rose-600 text-white shadow-md shadow-rose-600/25'
-                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-rose-500/40'
-              }`}
-            >
-              <Building2 className="w-4 h-4" />
-              <span>Lojas Contratadas ({stores.length})</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('gerentes')}
-              className={`py-2 px-4 rounded-2xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
-                activeTab === 'gerentes'
-                  ? 'bg-rose-600 text-white shadow-md shadow-rose-600/25'
-                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-rose-500/40'
-              }`}
-            >
-              <Users className="w-4 h-4" />
-              <span>Perfis & Usuários ({nonSaasEmployees.length})</span>
-            </button>
-          </div>
 
           <div>
             {activeTab === 'lojas' && (
@@ -687,8 +552,6 @@ export const AdminSaasScreen: React.FC = () => {
               </button>
             )}
           </div>
-        </div>
-
         {/* ================================================================= */}
         {/* SEÇÃO 1: CARDS DE LOJAS (CLICÁVEIS PARA ABRIR POPUP DE DETALHES) */}
         {/* ================================================================= */}
@@ -714,16 +577,16 @@ export const AdminSaasScreen: React.FC = () => {
                   const limit = store.limite_usuarios || 15;
                   const percentUsed = Math.min(100, Math.round((usersCount / Math.max(1, limit)) * 100));
                   const isNearLimit = usersCount >= limit;
-                  const productsCount = storeMetrics?.products_count ?? 0;
-                  const sessionsCount = storeMetrics?.sessions_count ?? 0;
-                  const logsCount = storeMetrics?.logs_count ?? 0;
+                  const productsCount = storeMetrics?.products_count ?? '—';
+                  const sessionsCount = storeMetrics?.sessions_count ?? '—';
+                  const logsCount = storeMetrics?.logs_count ?? '—';
 
                   return (
                     <div 
                       key={store.id}
                       onClick={() => handleOpenStoreDetails(store)}
                       className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-3.5 hover:shadow-lg hover:border-rose-500/50 transition cursor-pointer group"
-                      title="Clique para abrir detalhes completos, cota de licenças, equipe e senhas desta loja"
+                      title="Clique para abrir detalhes completos, cota de licenças, equipe desta loja"
                     >
                       <div className="flex items-start justify-between">
                         <div className="flex items-center gap-2.5">
@@ -792,7 +655,7 @@ export const AdminSaasScreen: React.FC = () => {
                         <div className="border-x border-slate-200 dark:border-slate-750">
                           <span className="text-slate-400 block font-medium">Sessões</span>
                           <span className="font-extrabold text-emerald-600 dark:text-emerald-400 text-xs">
-                            {sessionsCount} online
+                            {sessionsCount} registradas
                           </span>
                         </div>
                         <div>
@@ -803,9 +666,11 @@ export const AdminSaasScreen: React.FC = () => {
                         </div>
                       </div>
 
+
+                      <button className="text-xs font-bold text-rose-600 dark:text-rose-400 py-2" onClick={e=>{e.stopPropagation();setShop(store.id);setActiveTab('unit')}}>Ver telemetria →</button>
                       {/* Dica de Clique */}
                       <div className="pt-1 flex items-center justify-between text-[11px] text-rose-600 dark:text-rose-400 font-bold group-hover:underline">
-                        <span>Editar cota, gerenciar perfis e senhas</span>
+                        <span>Editar cota, gerenciar perfis</span>
                         <span>→</span>
                       </div>
                     </div>
@@ -942,9 +807,8 @@ export const AdminSaasScreen: React.FC = () => {
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {filteredProfiles.map(emp => {
                         const store = stores.find(s => s.id === emp.loja_id);
-                        const isRevealed = Boolean(revealedPasswords[emp.id]);
                         const isOnline = storeActiveSessions.some(
-                          s => s.matricula.trim().toLowerCase() === emp.matricula.trim().toLowerCase()
+                          s => s.loja_id===emp.loja_id && s.matricula.trim().toLowerCase() === emp.matricula.trim().toLowerCase()
                         );
                         const isMgr = emp.cargo.toLowerCase().includes('gerente') || emp.cargo.toLowerCase().includes('admin');
 
@@ -967,15 +831,7 @@ export const AdminSaasScreen: React.FC = () => {
                               {emp.matricula}
                             </td>
                             <td className="p-3.5">
-                              <button
-                                type="button"
-                                onClick={() => togglePasswordReveal(emp.id)}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-mono text-[11px] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer"
-                                title="Clique para ver ou ocultar a senha deste usuário"
-                              >
-                                {isRevealed ? <EyeOff className="w-3.5 h-3.5 text-rose-500" /> : <Eye className="w-3.5 h-3.5 text-slate-400" />}
-                                <span>{isRevealed ? (emp.senha || 'Não cadastrada') : '••••••••'}</span>
-                              </button>
+                              Protegida
                             </td>
                             <td className="p-3.5">
                               <div className="flex items-center gap-1.5">
@@ -1045,9 +901,9 @@ export const AdminSaasScreen: React.FC = () => {
           </div>
         )}
       </main>
-
+      </div>
       {/* =================================================================== */}
-      {/* POP-UP DETALHADO DA LOJA: DADOS, HIERARQUIA, SESSÕES E VISUALIZAÇÃO DE SENHAS */}
+      {/* POP-UP DETALHADO DA LOJA: DADOS, HIERARQUIA, SESSÕES */}
       {/* =================================================================== */}
       {selectedStoreForDetails && (() => {
         const storeEmps = localStoreEmps.length > 0 
@@ -1190,7 +1046,7 @@ export const AdminSaasScreen: React.FC = () => {
                 <div>
                   <span className="text-[10px] text-slate-400 block font-medium uppercase">Produtos em Estoque</span>
                   <span className="font-extrabold text-slate-900 dark:text-white text-sm">
-                    {telemetry?.stores?.[selectedStoreForDetails.id]?.products_count ?? 0} itens
+                    {telemetry?.stores?.[selectedStoreForDetails.id]?.products_count ?? '—'} itens
                   </span>
                 </div>
                 <div className="border-x border-slate-200 dark:border-slate-750">
@@ -1202,7 +1058,7 @@ export const AdminSaasScreen: React.FC = () => {
                 <div>
                   <span className="text-[10px] text-slate-400 block font-medium uppercase">Logs & Auditorias</span>
                   <span className="font-extrabold text-slate-900 dark:text-white text-sm">
-                    {telemetry?.stores?.[selectedStoreForDetails.id]?.logs_count ?? 0} registros
+                    {telemetry?.stores?.[selectedStoreForDetails.id]?.logs_count ?? '—'} registros
                   </span>
                 </div>
               </div>
@@ -1329,9 +1185,8 @@ export const AdminSaasScreen: React.FC = () => {
                   ) : (
                     <div className="space-y-1.5">
                       {gerentes.map(emp => {
-                        const isRevealed = Boolean(revealedPasswords[emp.id]);
                         const isOnline = storeActiveSessions.some(
-                          s => s.matricula.trim().toLowerCase() === emp.matricula.trim().toLowerCase()
+                          s => s.loja_id===emp.loja_id && s.matricula.trim().toLowerCase() === emp.matricula.trim().toLowerCase()
                         );
 
                         return (
@@ -1352,7 +1207,7 @@ export const AdminSaasScreen: React.FC = () => {
                                   </span>
                                 ) : (
                                   <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400">
-                                    Offline
+                                    Sem presença recente
                                   </span>
                                 )}
                               </div>
@@ -1362,17 +1217,6 @@ export const AdminSaasScreen: React.FC = () => {
                             </div>
 
                             <div className="flex items-center gap-1.5 self-end sm:self-auto flex-wrap">
-                              <span className="text-[11px] text-slate-400 font-semibold">Senha:</span>
-                              <button
-                                type="button"
-                                onClick={() => togglePasswordReveal(emp.id)}
-                                className="px-2.5 py-1 rounded-xl bg-white dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-slate-700 font-mono text-xs font-bold text-slate-900 dark:text-white border border-rose-300 dark:border-rose-900/50 shadow-xs flex items-center gap-1 transition cursor-pointer"
-                                title="Clique para ver ou ocultar a senha deste usuário"
-                              >
-                                {isRevealed ? <EyeOff className="w-3.5 h-3.5 text-rose-500" /> : <Eye className="w-3.5 h-3.5 text-slate-400" />}
-                                <span>{isRevealed ? (emp.senha || 'Não cadastrada') : '••••••••'}</span>
-                              </button>
-
                               <button
                                 type="button"
                                 onClick={() => handleToggleStatus(emp)}
@@ -1448,9 +1292,8 @@ export const AdminSaasScreen: React.FC = () => {
                   ) : (
                     <div className="space-y-1.5">
                       {funcionarios.map(emp => {
-                        const isRevealed = Boolean(revealedPasswords[emp.id]);
                         const isOnline = storeActiveSessions.some(
-                          s => s.matricula.trim().toLowerCase() === emp.matricula.trim().toLowerCase()
+                          s => s.loja_id===emp.loja_id && s.matricula.trim().toLowerCase() === emp.matricula.trim().toLowerCase()
                         );
 
                         return (
@@ -1471,7 +1314,7 @@ export const AdminSaasScreen: React.FC = () => {
                                   </span>
                                 ) : (
                                   <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400">
-                                    Offline
+                                    Sem presença recente
                                   </span>
                                 )}
                               </div>
@@ -1481,17 +1324,6 @@ export const AdminSaasScreen: React.FC = () => {
                             </div>
 
                             <div className="flex items-center gap-1.5 self-end sm:self-auto flex-wrap">
-                              <span className="text-[11px] text-slate-400 font-semibold">Senha:</span>
-                              <button
-                                type="button"
-                                onClick={() => togglePasswordReveal(emp.id)}
-                                className="px-2.5 py-1 rounded-xl bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-650 font-mono text-xs font-bold text-slate-900 dark:text-white border border-slate-200 dark:border-slate-600 shadow-xs flex items-center gap-1 transition cursor-pointer"
-                                title="Clique para ver ou ocultar a senha deste funcionário"
-                              >
-                                {isRevealed ? <EyeOff className="w-3.5 h-3.5 text-rose-500" /> : <Eye className="w-3.5 h-3.5 text-slate-400" />}
-                                <span>{isRevealed ? (emp.senha || 'Não cadastrada') : '••••••••'}</span>
-                              </button>
-
                               <button
                                 type="button"
                                 onClick={() => handleToggleStatus(emp)}

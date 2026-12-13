@@ -1,3 +1,4 @@
+import {captureUsage} from '../usage';
 /**
  * @license
  * Arquivo: src/services/db/client.ts
@@ -175,7 +176,21 @@ function buildClient(url: string, key: string): SupabaseClient {
       flowType: 'pkce',
     },
     global: {
-      fetch: resilientFetch as typeof fetch,
+      fetch: (async (input:RequestInfo|URL,init?:RequestInit) => {
+        const path=String(typeof input==='object' && 'url' in input ? input.url : input).split('?')[0];
+        if (!path.includes('/rest/v1/') || path.includes('/rpc/saas_')) return resilientFetch(input,init);
+        const record=captureUsage(), start=performance.now();
+        try {
+          const response=await resilientFetch(input,init);
+          record('api', performance.now()-start,!response.ok);
+          if(response.status===403) record('denied',0,true);
+          if(response.status===401) record('auth',0,true);
+          return response;
+        } catch(error) {
+          if(!init?.signal?.aborted) { record('api', performance.now()-start,true); record('offline',0,true); }
+          throw error;
+        }
+      }) as typeof fetch,
       headers: { 'x-client-info': 'superpwa-opsys/1.0' },
     },
     realtime: {

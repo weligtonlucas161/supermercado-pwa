@@ -8,6 +8,19 @@ export default defineConfig(() => {
   return {
     plugins: [
       react(),
+      {
+        name: 'publication-info',
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'publication.json',
+            source: JSON.stringify({
+              revision: process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 8),
+              built: new Date().toISOString(),
+            }),
+          });
+        },
+      },
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
