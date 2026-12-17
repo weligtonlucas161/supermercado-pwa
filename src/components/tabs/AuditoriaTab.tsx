@@ -114,11 +114,11 @@ export const AuditoriaTab: React.FC = () => {
     loadProductsForSector,
   } = useApp();
   const [isLoadingSectorProducts, setIsLoadingSectorProducts] = useState(false);
-  const [presenceSelection, setPresenceSelection] = useState<{sector: SetorLoja; store: string; products: Product[]} | null>(null);
-  const [presenceIds, setPresenceIds] = useState<Set<string>>(new Set());
-  const [presenceQuery, setPresenceQuery] = useState('');
-  const [presenceLimit, setPresenceLimit] = useState(30);
-  const presenceStartLock = useRef(false);
+  const [auditSelection, setAuditSelection] = useState<{type: 'PRESENCA' | 'INVENTARIO'; sector: SetorLoja; store: string; products: Product[]} | null>(null);
+  const [auditSelectionIds, setAuditSelectionIds] = useState<Set<string>>(new Set());
+  const [auditSelectionQuery, setAuditSelectionQuery] = useState('');
+  const [auditSelectionLimit, setAuditSelectionLimit] = useState(30);
+  const auditStartLock = useRef(false);
   const sessionScopeRef = useRef<Set<string> | null>(null);
   const [sessionScope, setSessionScope] = useState<Set<string> | null>(null);
   const setScope = (ids?: string[] | null) => {
@@ -126,12 +126,12 @@ export const AuditoriaTab: React.FC = () => {
     sessionScopeRef.current = scope;
     setSessionScope(scope);
   };
-  const presenceResults = useMemo(() => (presenceSelection?.products ?? []).filter(
-    p => !presenceQuery.trim() || matchesProductSearch(p, presenceQuery)
-  ), [presenceSelection, presenceQuery]);
+  const auditSelectionResults = useMemo(() => (auditSelection?.products ?? []).filter(
+    p => !auditSelectionQuery.trim() || matchesProductSearch(p, auditSelectionQuery)
+  ), [auditSelection, auditSelectionQuery]);
   useEffect(() => {
-    setPresenceSelection(null);
-    setPresenceIds(new Set());
+    setAuditSelection(null);
+    setAuditSelectionIds(new Set());
   }, [operator.loja_id, currentUser?.id]);
 
   // Interface Ativa das 4 requeridas
@@ -974,7 +974,7 @@ export const AuditoriaTab: React.FC = () => {
   // AÇÕES DA AUDITORIA (PRESENÇA E INVENTÁRIO CEGO) COM TEMPO REAL
   // =========================================================================
   const handleStartAuditSession = async (tipo: 'PRESENCA' | 'INVENTARIO' = 'PRESENCA', selection?: Product[]) => {
-    if (isLoadingSectorProducts || presenceStartLock.current || isAuditing) return;
+    if (isLoadingSectorProducts || auditStartLock.current || isAuditing) return;
     if (readAuditParticipation(auditKey) || activeRemoteSessions.some(session => session.iniciada_por_matricula === myMatricula)) {
       setLastBipFeedback({ type: 'warning', message: 'Retome e finalize sua auditoria ativa antes de iniciar outra.' });
       return;
@@ -992,26 +992,21 @@ export const AuditoriaTab: React.FC = () => {
       }
     }
 
-    if (tipo === 'PRESENCA' && !effectiveOnline) {
-      setLastBipFeedback({ type: 'warning', message: 'Conecte-se para iniciar uma auditoria de presença e salvar a seleção.' });
+    if (!effectiveOnline) {
+      setLastBipFeedback({ type: 'warning', message: 'Conecte-se para iniciar a auditoria e salvar a seleção.' });
       return;
     }
-    presenceStartLock.current = true;
+    auditStartLock.current = true;
     setIsLoadingSectorProducts(true);
     let sectorProducts: Product[] = [];
     try {
       const fetched = selection ?? await loadProductsForSector(selectedSetor);
-      sectorProducts = tipo === 'PRESENCA'
-        ? fetched.filter(p => p.loja_id === operator.loja_id && p.category?.trim().toUpperCase() === selectedSetor.toUpperCase())
-        : fetched.length > 0 ? fetched : products.filter(p => p.category?.toUpperCase() === selectedSetor.toUpperCase());
+      sectorProducts = fetched.filter(p => p.loja_id === operator.loja_id && p.category?.trim().toUpperCase() === selectedSetor.toUpperCase());
     } catch {
-      if (tipo === 'PRESENCA') {
-        setLastBipFeedback({ type: 'error', message: 'Não foi possível carregar os produtos. Tente novamente.' });
-        return;
-      }
-      sectorProducts = products.filter(p => p.category?.toUpperCase() === selectedSetor.toUpperCase());
+      setLastBipFeedback({ type: 'error', message: 'Não foi possível carregar os produtos. Tente novamente.' });
+      return;
     } finally {
-      presenceStartLock.current = false;
+      auditStartLock.current = false;
       setIsLoadingSectorProducts(false);
     }
 
@@ -1023,39 +1018,38 @@ export const AuditoriaTab: React.FC = () => {
       return;
     }
 
-    if (tipo === 'PRESENCA' && !selection) {
-      setPresenceSelection({ sector: selectedSetor, store: operator.loja_id || '', products: sectorProducts });
-      setPresenceIds(new Set());
-      setPresenceQuery('');
-      setPresenceLimit(30);
+    if (!selection) {
+      setAuditSelection({ type: tipo, sector: selectedSetor, store: operator.loja_id || '', products: sectorProducts });
+      setAuditSelectionIds(new Set());
+      setAuditSelectionQuery('');
+      setAuditSelectionLimit(30);
       setLastBipFeedback(null);
       return;
     }
-    let remoteSession: DbActiveAuditSession | undefined;
-    const scope = tipo === 'PRESENCA' ? sectorProducts.map(p => p.id) : undefined;
-    if (scope) {
-      if (!presenceSelection || presenceSelection.sector !== selectedSetor || presenceSelection.store !== operator.loja_id) return;
-      presenceStartLock.current = true;
-      setIsLoadingSectorProducts(true);
-      try {
-        const result = await startAuditSessionInDatabase({
-          lojaId: operator.loja_id || '', setor: selectedSetor, tipo, nome: operator.name || 'Operador',
-          matricula: operator.code || operator.matricula || '', selectedProductIds: scope,
-        });
-        if (!result.success || !result.session) throw new Error(result.error || 'Falha ao iniciar.');
-        remoteSession = result.session;
-      } catch {
-        setLastBipFeedback({ type: 'error', message: 'Não foi possível salvar a seleção. Confira a conexão e tente novamente.' });
-        return;
-      } finally {
-        setIsLoadingSectorProducts(false);
-        presenceStartLock.current = false;
-      }
+    if (!auditSelection || auditSelection.type !== tipo || auditSelection.sector !== selectedSetor ||
+        auditSelection.store !== operator.loja_id) return;
+    const scope = sectorProducts.map(p => p.id);
+    let remoteSession: DbActiveAuditSession;
+    auditStartLock.current = true;
+    setIsLoadingSectorProducts(true);
+    try {
+      const result = await startAuditSessionInDatabase({
+        lojaId: operator.loja_id || '', setor: selectedSetor, tipo, nome: operator.name || 'Operador',
+        matricula: operator.code || operator.matricula || '', selectedProductIds: scope,
+      });
+      if (!result.success || !result.session) throw new Error(result.error || 'Falha ao iniciar.');
+      remoteSession = result.session;
+    } catch {
+      setLastBipFeedback({ type: 'error', message: 'Não foi possível salvar a seleção. Confira a conexão e tente novamente.' });
+      return;
+    } finally {
+      setIsLoadingSectorProducts(false);
+      auditStartLock.current = false;
     }
     setScope(scope);
-    setPresenceSelection(null);
-    const nowMs = remoteSession?.timestamp ?? Date.now();
-    const participation = { type: tipo, startedAt: nowMs, store: operator.loja_id || '', sector: selectedSetor, sessionId: remoteSession?.id, selected: scope };
+    setAuditSelection(null);
+    const nowMs = remoteSession.timestamp;
+    const participation = { type: tipo, startedAt: nowMs, store: operator.loja_id || '', sector: selectedSetor, sessionId: remoteSession.id, selected: scope };
     writeAuditParticipation(auditKey, participation);
     const startTimeFormatted = new Date(nowMs).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
@@ -1085,31 +1079,9 @@ export const AuditoriaTab: React.FC = () => {
     setLastBipFeedback(null);
     triggerScanBeep(true);
 
-    if (remoteSession) {
-      setCurrentSessionId(remoteSession.id);
-      currentSessionIdRef.current = remoteSession.id;
-      refreshRemoteSessions();
-      return;
-    }
-    const lojaId = operator.loja_id || '';
-    startAuditSessionInDatabase({
-      lojaId,
-      setor: selectedSetor,
-      tipo,
-      nome: operator.name || 'Operador',
-      matricula: operator.code || operator.matricula || '',
-    }).then(result => {
-      if (result.session?.id) {
-        if (readAuditParticipation(auditKey)?.startedAt === nowMs) {
-          writeAuditParticipation(auditKey, { ...participation, sessionId: result.session.id });
-        }
-        setCurrentSessionId(result.session.id);
-        currentSessionIdRef.current = result.session.id;
-        refreshRemoteSessions();
-      }
-    }).catch(err => {
-      console.warn('Erro ao criar sessão remota:', err);
-    });
+    setCurrentSessionId(remoteSession.id);
+    currentSessionIdRef.current = remoteSession.id;
+    refreshRemoteSessions();
   };
 
   // Entrar em sessão já iniciada por outro operador do mesmo setor
@@ -1170,7 +1142,7 @@ export const AuditoriaTab: React.FC = () => {
     })) : scopedCatalog;
 
     setScope(scope);
-    setPresenceSelection(null);
+    setAuditSelection(null);
     setSessionTipo(sessTipo);
     sessionTipoRef.current = sessTipo;
     setActiveInterface(sessTipo === 'INVENTARIO' ? 'inventario' : 'presenca');
@@ -1684,52 +1656,52 @@ export const AuditoriaTab: React.FC = () => {
       {/* =================================================================== */}
       {/* POP-UP DE INÍCIO DA SESSÃO DE AUDITORIA                             */}
       {/* =================================================================== */}
-      {activeInterface === 'presenca' && presenceSelection && !isAuditing && (
+      {auditSelection && activeInterface === (auditSelection.type === 'INVENTARIO' ? 'inventario' : 'presenca') && !isAuditing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4">
           <section role="dialog" aria-modal="true" aria-label="Selecionar produtos" className="w-full max-w-3xl max-h-[90vh] flex flex-col gap-3 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xl">
-            <OperationsPanelHeader icon={CheckSquare} title="Selecionar Produtos para Auditoria de Presença"
-              description={`Setor ${presenceSelection.sector} • ${presenceIds.size} de ${presenceSelection.products.length} selecionados`} />
+            <OperationsPanelHeader icon={auditSelection.type === 'INVENTARIO' ? Boxes : CheckSquare} title={auditSelection.type === 'INVENTARIO' ? 'Selecionar Produtos para Inventário Cego' : 'Selecionar Produtos para Auditoria de Presença'}
+              description={`Setor ${auditSelection.sector} • ${auditSelectionIds.size} de ${auditSelection.products.length} selecionados`} />
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-              <input type="search" value={presenceQuery} disabled={isLoadingSectorProducts}
-                onChange={e => { setPresenceQuery(e.target.value); setPresenceLimit(30); }}
+              <input type="search" value={auditSelectionQuery} disabled={isLoadingSectorProducts}
+                onChange={e => { setAuditSelectionQuery(e.target.value); setAuditSelectionLimit(30); }}
                 placeholder="Buscar por nome, EAN, reduzido ou fornecedor..."
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 py-2.5 pl-9 pr-3 text-sm" />
             </div>
             <div className="flex flex-wrap gap-2 text-xs font-bold">
-              <button type="button" disabled={isLoadingSectorProducts} onClick={() => setPresenceIds(new Set(presenceSelection.products.map(p => p.id)))}
-                className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-300">Selecionar todo o estoque ({presenceSelection.products.length})</button>
-              {presenceQuery.trim() && <button type="button" disabled={isLoadingSectorProducts || !presenceResults.length}
-                onClick={() => setPresenceIds(prev => new Set([...prev, ...presenceResults.map(p => p.id)]))}
-                className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2">Selecionar filtrados ({presenceResults.length})</button>}
-              <button type="button" disabled={isLoadingSectorProducts || !presenceIds.size} onClick={() => setPresenceIds(new Set())}
+              <button type="button" disabled={isLoadingSectorProducts} onClick={() => setAuditSelectionIds(new Set(auditSelection.products.map(p => p.id)))}
+                className={`rounded-xl border px-3 py-2 ${auditSelection.type === 'INVENTARIO' ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'}`}>Selecionar todo o estoque ({auditSelection.products.length})</button>
+              {auditSelectionQuery.trim() && <button type="button" disabled={isLoadingSectorProducts || !auditSelectionResults.length}
+                onClick={() => setAuditSelectionIds(prev => new Set([...prev, ...auditSelectionResults.map(p => p.id)]))}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2">Selecionar filtrados ({auditSelectionResults.length})</button>}
+              <button type="button" disabled={isLoadingSectorProducts || !auditSelectionIds.size} onClick={() => setAuditSelectionIds(new Set())}
                 className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 disabled:opacity-50">Limpar seleção</button>
             </div>
             <div className="overflow-y-auto min-h-0 flex-1 space-y-2">
               <div className="grid gap-2 sm:grid-cols-2">
-                {presenceResults.slice(0, presenceLimit).map(item => {
-                  const selected = presenceIds.has(item.id);
+                {auditSelectionResults.slice(0, auditSelectionLimit).map(item => {
+                  const selected = auditSelectionIds.has(item.id);
                   return <button type="button" key={item.id} aria-pressed={selected} disabled={isLoadingSectorProducts}
-                    onClick={() => setPresenceIds(prev => { const next = new Set(prev); if (next.has(item.id)) next.delete(item.id); else next.add(item.id); return next; })}
-                    className={`flex min-w-0 items-start justify-between gap-3 rounded-2xl border p-3.5 text-left transition ${selected ? 'border-emerald-500 bg-emerald-500/10 ring-2 ring-emerald-400/30' : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800'}`}>
+                    onClick={() => setAuditSelectionIds(prev => { const next = new Set(prev); if (next.has(item.id)) next.delete(item.id); else next.add(item.id); return next; })}
+                    className={`flex min-w-0 items-start justify-between gap-3 rounded-2xl border p-3.5 text-left transition ${selected ? (auditSelection.type === 'INVENTARIO' ? 'border-amber-500 bg-amber-500/10 ring-2 ring-amber-400/30' : 'border-emerald-500 bg-emerald-500/10 ring-2 ring-emerald-400/30') : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800'}`}>
                     <div className="min-w-0 space-y-1">
                       <p className="break-words text-sm font-bold text-slate-900 dark:text-white">{item.name}</p>
-                      <p className="text-xs text-slate-600 dark:text-slate-300">Saldo em estoque: {item.stock} un.</p>
+                      {auditSelection.type === 'PRESENCA' && <p className="text-xs text-slate-600 dark:text-slate-300">Saldo em estoque: {item.stock} un.</p>}
                       <p className="break-words font-mono text-[11px] text-slate-500 dark:text-slate-400">EAN: {item.ean || '—'}{item.secondaryEan && ` • 2º EAN: ${item.secondaryEan}`}{item.reducedCode && ` • Reduzido: ${item.reducedCode}`}</p>
                     </div>
-                    <span aria-hidden="true" className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border ${selected ? 'border-emerald-500 bg-emerald-600 text-white' : 'border-slate-300 dark:border-slate-600'}`}>{selected && <Check size={15} />}</span>
+                    <span aria-hidden="true" className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border ${selected ? (auditSelection.type === 'INVENTARIO' ? 'border-amber-500 bg-amber-500 text-slate-950' : 'border-emerald-500 bg-emerald-600 text-white') : 'border-slate-300 dark:border-slate-600'}`}>{selected && <Check size={15} />}</span>
                   </button>;
                 })}
               </div>
-              {!presenceResults.length && <p className="p-5 text-center text-xs text-slate-400">Nenhum produto encontrado.</p>}
-              {presenceLimit < presenceResults.length && <button type="button" onClick={() => setPresenceLimit(limit => limit + 30)} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-2 text-xs font-bold">Carregar mais (+30)</button>}
+              {!auditSelectionResults.length && <p className="p-5 text-center text-xs text-slate-400">Nenhum produto encontrado.</p>}
+              {auditSelectionLimit < auditSelectionResults.length && <button type="button" onClick={() => setAuditSelectionLimit(limit => limit + 30)} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-2 text-xs font-bold">Carregar mais (+30)</button>}
             </div>
             {lastBipFeedback && <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">{lastBipFeedback.message}</p>}
             <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs font-bold">
-              <button type="button" disabled={isLoadingSectorProducts} onClick={() => { setPresenceSelection(null); setLastBipFeedback(null); }} className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2.5">Voltar aos setores</button>
-              <button type="button" disabled={isLoadingSectorProducts || !presenceIds.size}
-                onClick={() => void handleStartAuditSession('PRESENCA', presenceSelection.products.filter(p => presenceIds.has(p.id)))}
-                className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-white disabled:opacity-50"><Play size={16}/>{isLoadingSectorProducts ? 'Iniciando...' : `Iniciar Auditoria (${presenceIds.size})`}</button>
+              <button type="button" disabled={isLoadingSectorProducts} onClick={() => { setAuditSelection(null); setLastBipFeedback(null); }} className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2.5">Voltar aos setores</button>
+              <button type="button" disabled={isLoadingSectorProducts || !auditSelectionIds.size}
+                onClick={() => void handleStartAuditSession(auditSelection.type, auditSelection.products.filter(p => auditSelectionIds.has(p.id)))}
+                className={`flex items-center gap-2 rounded-xl px-4 py-2.5 disabled:opacity-50 ${auditSelection.type === 'INVENTARIO' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'}`}><Play size={16}/>{isLoadingSectorProducts ? 'Iniciando...' : `${auditSelection.type === 'INVENTARIO' ? 'Iniciar Inventário' : 'Iniciar Auditoria'} (${auditSelectionIds.size})`}</button>
             </div>
           </section>
         </div>
@@ -2233,6 +2205,7 @@ export const AuditoriaTab: React.FC = () => {
                     <button
                       key={setor}
                       type="button"
+                      disabled={isLoadingSectorProducts}
                       onClick={() => setSelectedSetor(setor)}
                       className={`p-3 rounded-2xl text-xs font-black transition-all flex flex-col items-center justify-center gap-1 border cursor-pointer ${
                         isSelected
@@ -2257,6 +2230,7 @@ export const AuditoriaTab: React.FC = () => {
                   Regras do Inventário Cego & Modo Restrito:
                 </h4>
                 <ul className="text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5 list-disc list-inside">
+                  <li>Selecione os produtos desejados ou todo o estoque do setor.</li>
                   <li>Leitura exclusiva via código de barras na câmera; ao bipar, informe a quantidade física.</li>
                   <li>As quantidades em estoque do sistema ficam ocultas durante toda a sessão.</li>
                   <li>A interface permanece bloqueada até o anfitrião finalizar o inventário.</li>
@@ -2270,7 +2244,7 @@ export const AuditoriaTab: React.FC = () => {
                 className="px-6 py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 active:scale-95 disabled:opacity-60 text-slate-950 text-xs font-black shadow-lg shadow-amber-500/25 transition flex items-center justify-center gap-2 shrink-0 cursor-pointer"
               >
                 <Play className="w-4 h-4" />
-                <span>{isLoadingSectorProducts ? 'Carregando setor...' : 'Iniciar Inventário Cego'}</span>
+                <span>{isLoadingSectorProducts ? 'Carregando setor...' : 'Selecionar Produtos'}</span>
               </button>
             </div>
           </div>
@@ -2951,7 +2925,7 @@ export const AuditoriaTab: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {activeInterface === 'inventario' && !isSessionActive && lastBipFeedback?.type === 'warning' && (
+      {activeInterface === 'inventario' && !isSessionActive && lastBipFeedback && lastBipFeedback.type !== 'success' && (
         <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">{lastBipFeedback.message}</p>
       )}
       {activeInterface === 'validade' && <ValidityAuditPanel auditKey={auditKey} hasHostedAudit={activeRemoteSessions.some(session => session.iniciada_por_matricula === myMatricula)} key={JSON.stringify([currentUser?.id, currentUser?.loja_id, operator.setor_restrito, operator.role])} />}
