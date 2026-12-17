@@ -1020,15 +1020,12 @@ export function beautifyProductName(rawName: string): string {
   if (!original) return '';
 
   let cleaned = original
+    .replace(/^0\d{4,9}\s+(?=[A-Za-zÀ-ÿ])/, '')
     // Normaliza espaços unicode e tabs
     .replace(/[\u00A0\t\r\n]+/g, ' ')
-    // Remove prefixos numéricos de SKU/ERP tipo "000123 - ", "12345 / ", "COD. 991 - ", "REF: 102 "
-    .replace(/^(?:(?:COD|CODIGO|REF|SKU|ITEM)\.?\s*:?\s*)?\d{2,10}(?:[-/]\d+)?\s*[-–—:|/]+\s*/i, '')
-    // Remove blocos de embalagem/código entre colchetes ou parênteses: [CX 12], (UN), (COD 44), (PROMO)
-    .replace(/\[[^\]]*(?:CX|FD|FDO|PCT|UN|UND|COD|REF|PROMO|EMB|\d+\s*X)[^\]]*\]/gi, ' ')
-    .replace(/\(\s*(?:CX|FD|FDO|PCT|UN|UND|COD|REF|PROMO|EMB|IMPORTADO|\d+\s*(?:UN|CX|X))\s*[^)]*\)/gi, ' ')
-    // Remove sufixos de multiplicador/caixa no final: "C/12", "C/ 24", "CX 12", "FD C/12", "UN1", "UND", "PCT"
-    .replace(/(?:\s+[-–—/|]?\s*|\s+)(?:C\s*\/\s*\d+|CX\s*\/?\s*\d*|FD\s*\/?\s*\d*|FDO\s*\/?\s*\d*|DP\s*\/?\s*\d*|PCT\s*\/?\s*\d*|EMB\.?\s*\d*|UNID?\.?\d*|UND\.?\d*|PC\.?\d*)\s*$/gi, '')
+    // Prefixos com identificação explícita ou zeros à esquerda são códigos.
+    .replace(/^(?:(?:C[ÓO]D(?:IGO)?|REF|SKU|ITEM)\.?\s*:?\s*\d{1,12}|0\d{4,11})\s*[-–—:|/]?\s+(?=\S)/i, '')
+    .replace(/\b(LEITE)\s+INT\b/gi, '$1 Integral')
     // Remove estrelas, hashtags e excesso de pontuação decorativa
     .replace(/[*#•~`^]+/g, ' ')
     .replace(/_{2,}|-{2,}|\/{2,}/g, ' ')
@@ -1173,6 +1170,8 @@ export function beautifyProductName(rawName: string): string {
     result = result.replace(regex, replacement);
   }
 
+  // Mantém as quantidades e remove apenas sequências de palavras adjacentes idênticas.
+  result = result.replace(/\b([A-Za-zÀ-ÿ-]+(?: [A-Za-zÀ-ÿ-]+){0,4})\s+\1\b/gi, '$1');
   return result || original;
 }
 

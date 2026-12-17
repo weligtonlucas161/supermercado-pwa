@@ -27,6 +27,7 @@ import {
   isSupabaseConfigured,
   loadStoreCategoryRules,
 } from '../../services/supabaseService';
+import { enrichCatalog } from '../../services/catalogEnrichment';
 import { stageStockImport, stockImportRpc, type ImportSummary } from '../../services/stockImport';
 import { encryptProductList } from '../../utils/crypto';
 import { triggerScanBeep } from '../../utils/haptics';
@@ -367,7 +368,8 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
     setEncryptionProgress(0);
 
     try {
-      const encrypted = await encryptProductList(validItems, (processed, total, pct) => {
+      const enriched = await enrichCatalog(validItems, operator.loja_id || '', autoBeautifyNames);
+      const encrypted = await encryptProductList(enriched, (processed, total, pct) => {
         setEncryptionProgress(pct);
       });
 
@@ -385,7 +387,8 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
     } catch (err) {
       console.error('Falha na criptografia:', err);
       setIsEncrypting(false);
-      setErrorMessage('Erro ao criptografar dados com AES-GCM 256 bits.');
+      setErrorMessage(err instanceof Error ? err.message : 'Falha ao preparar o catálogo.');
+      setStep(2);
     }
   };
 

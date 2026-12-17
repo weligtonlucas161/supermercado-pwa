@@ -19,6 +19,8 @@ export const SETOR_PREVENCAO = 'PREVENÇÃO';
 export const SETORES_DE_EQUIPE = [...SETORES_DISPONIVEIS, SETOR_PREVENCAO];
 
 export interface Product {
+  originalDescription?: string;
+  sourceCode?: string;
   id: string;
   name: string;
   ean: string;
@@ -56,6 +58,8 @@ export interface SpreadsheetProductItem {
   id?: string;
   name: string;
   rawName?: string;
+  catalogReviewed?: boolean;
+  priorName?: string;
   supplierCode?: string;
   reducedCode?: string;
   ean: string;

@@ -159,8 +159,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
       minStock: validatePositiveInt(editMinStock, 10),
       price: validateNonNegativeNumber(editPrice, 0),
       category: cleanCategory,
-      brand: classified.brand,
-      department: classified.department,
+      brand: product.brand || classified.brand,
+      department: product.department || classified.department,
       location: sanitizeText(editLocation, 120) || `Gôndola - ${cleanCategory}`,
     };
 
@@ -223,6 +223,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               <p className="text-[11px] text-slate-400 font-mono mt-0.5">
                 EAN Principal: {product.ean} {product.secondaryEan ? `• 2º EAN: ${product.secondaryEan}` : ''}
               </p>
+              {product.originalDescription && product.originalDescription !== product.name && <p className="text-xs text-slate-500">Descrição original: {product.originalDescription}</p>}
+              {product.sourceCode && <p className="text-xs text-slate-500">Código na descrição: {product.sourceCode}</p>}
+
             </div>
           </div>
 

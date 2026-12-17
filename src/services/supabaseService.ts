@@ -1517,6 +1517,9 @@ export function mapProductRow(
     category: sanitizeText(row.setor || 'MERCEARIA', 64),
     department: row.departamento ? sanitizeText(String(row.departamento), 80) : undefined,
     stock: validatePositiveInt(row.quantidade, 0),
+    originalDescription: row.catalog_original ? decryptSingleField(String(row.catalog_original)) : undefined,
+    sourceCode: row.catalog_source_code ? String(row.catalog_source_code) : undefined,
+    brand: row.catalog_brand ? decryptSingleField(String(row.catalog_brand)) : undefined,
     expiryReview: (row.expiry_review || undefined) as Product['expiryReview'],
     lastStockImport: (row.last_stock_import || undefined) as Product['lastStockImport'],
     minStock: 10,
@@ -1566,7 +1569,7 @@ export async function fetchProductsFromSupabase(lojaId?: string): Promise<Produc
     // Projeção explícita: evita trafegar colunas desnecessárias (o payload
     // encolhe de forma significativa em catálogos grandes).
     const PRODUCT_COLUMNS =
-      'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em, expiry_review, last_stock_import';
+      'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em, expiry_review, last_stock_import, catalog_brand, catalog_original, catalog_source_code';
 
     // Processa cada página antes de buscar a próxima: não mantém uma segunda
     // cópia de todas as linhas brutas (cifradas) na memória do celular.
@@ -1706,7 +1709,7 @@ async function getOrLoadStoreSearchIndex(
       }
 
       const PRODUCT_COLUMNS =
-        'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em, expiry_review, last_stock_import';
+        'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em, expiry_review, last_stock_import, catalog_brand, catalog_original, catalog_source_code';
       const loaded: Product[] = [];
       const chunkSize = 500;
       let lastId: string | undefined;
@@ -1841,7 +1844,7 @@ export async function fetchStockPaginatedFromSupabase(
   }
 
   const PRODUCT_COLUMNS =
-    'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em, expiry_review, last_stock_import';
+    'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em, expiry_review, last_stock_import, catalog_brand, catalog_original, catalog_source_code';
 
   // Atalho O(1) via ean_hash quando a busca é exclusivamente por código de barras numérico
   const trimmedSearch = params.searchTerm?.trim() || '';
@@ -1989,7 +1992,7 @@ export async function fetchStockPaginatedFromSupabase(
 }
 
 const ON_DEMAND_PRODUCT_COLUMNS =
-  'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em, expiry_review, last_stock_import';
+  'id, nome, codigo_barras, codigo_barras_secundario, plu, codigo_fornecedor, setor, departamento, quantidade, data_vencimento, loja_id, is_encrypted, ciphertext, iv, is_locked_for_edit, locked_by, locked_at, criado_em, expiry_review, last_stock_import, catalog_brand, catalog_original, catalog_source_code';
 
 /**
  * Busca apenas os produtos específicos por ID (usado sob demanda pela aba Validade).

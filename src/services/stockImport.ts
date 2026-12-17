@@ -18,6 +18,9 @@ export async function stageStockImport(store: string, id: string, filename: stri
   for (let i=0;i<items.length;i+=400) {
     const rows=items.slice(i,i+400).map(({original:o,encrypted:e},j)=>({
       ean_hash:hashes[i+j],quantity:o.quantity,nome:encryptSingleField(o.name),codigo_barras:encryptSingleField(o.ean),
+      catalog_original:encryptSingleField(o.rawName||o.name),
+      catalog_source_code:(o.rawName||'').match(/^(?:(?:C[ÓO]D(?:IGO)?|REF|SKU|ITEM)\.?\s*:?\s*(\d{1,12})|(0\d{4,11}))(?=[\s:|/–—-])/i)?.slice(1).find(Boolean) || null,catalog_reviewed:!!o.catalogReviewed,
+      catalog_brand:o.brand&&!['Outras Marcas','Sem Marca'].includes(o.brand)?encryptSingleField(o.brand):null,prior_name:o.priorName||null,
       plu:o.reducedCode?encryptSingleField(o.reducedCode):null,codigo_fornecedor:o.supplierCode?encryptSingleField(o.supplierCode):null,
       setor:sector,departamento:o.department||null,ciphertext:e.ciphertext,iv:e.iv
     }));
