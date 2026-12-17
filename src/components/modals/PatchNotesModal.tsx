@@ -40,7 +40,7 @@ export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({ isOpen, onClos
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Lançamento Oficial Synk OpSys • Build 2026.1.4-Release
+                Lançamento Oficial VEXOR • Build 2026.1.4-Release
               </p>
             </div>
           </div>

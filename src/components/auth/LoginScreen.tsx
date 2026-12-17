@@ -106,7 +106,7 @@ export const LoginScreen: React.FC<{ oauthError?: string; recoveryNotice?: strin
       <div className="w-full max-w-md mx-auto flex items-center justify-between gap-2 pt-1 [@media(max-height:480px)]:pt-0 shrink-0">
         <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
           <Building2 className={`w-3.5 h-3.5 ${isSaasAdminLogin ? 'text-rose-500' : 'text-emerald-500'}`} />
-          <span>{isSaasAdminLogin ? 'Infraestrutura SaaS • Synk' : 'Varejo Alimentar • Synk'}</span>
+          <span>{isSaasAdminLogin ? 'Infraestrutura SaaS • VEXOR' : 'Varejo Alimentar • VEXOR'}</span>
         </div>
 
         {/* Versão que ao clicar abre o Patchnote da última atualização */}
@@ -137,22 +137,8 @@ export const LoginScreen: React.FC<{ oauthError?: string; recoveryNotice?: strin
         >
           {/* Logo & Headline */}
           <div className="text-center space-y-2 [@media(max-height:700px)]:space-y-1">
-            <div
-              className={`w-14 h-14 [@media(max-height:700px)]:w-11 [@media(max-height:700px)]:h-11 [@media(max-height:480px)]:hidden [@media(max-height:700px)]:text-xl mx-auto rounded-3xl flex items-center justify-center text-white font-black text-2xl shadow-lg ring-4 transition-all duration-300 ${
-                isSaasAdminLogin
-                  ? 'bg-gradient-to-tr from-rose-600 via-red-500 to-rose-400 shadow-rose-500/30 ring-rose-500/20'
-                  : 'bg-gradient-to-tr from-emerald-600 via-teal-500 to-emerald-400 shadow-emerald-500/30 ring-emerald-500/15'
-              }`}
-            >
-              S
-            </div>
+            <h2 className="inline-flex rounded-xl bg-slate-950 px-3"><img src="/vexor.svg" alt="VEXOR" width="176" height="55" /></h2>
             <div>
-              <h2 className="text-xl sm:text-2xl [@media(max-height:700px)]:text-lg font-black text-slate-900 dark:text-white tracking-tight">
-                SuperPWA{' '}
-                <span className={`transition-colors duration-200 ${isSaasAdminLogin ? 'text-rose-500' : 'text-emerald-500'}`}>
-                  {isSaasAdminLogin ? 'Master SaaS' : 'OpSys'}
-                </span>
-              </h2>
               <p className="text-xs [@media(max-height:700px)]:text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                 {isSaasAdminLogin
                   ? 'Acesso Master: Painel de Gestão de Lojas e Servidor'
@@ -313,7 +299,7 @@ export const LoginScreen: React.FC<{ oauthError?: string; recoveryNotice?: strin
 
         {/* Aviso de Copyright */}
         <div className="text-[11px] [@media(max-height:600px)]:text-[10px] text-slate-400 dark:text-slate-500 leading-tight">
-          <span className="font-bold">Copyright © 2026 SuperPWA OpSys</span> — Todos os direitos reservados.
+          <span className="font-bold">Copyright © 2026 VEXOR</span> — Todos os direitos reservados.
         </div>
       </footer>
 

@@ -110,7 +110,7 @@ export function exportAuditReportToPDF(
       ? audit.participants.join(', ')
       : audit.auditor || '-';
 
-  // Paleta SuperPWA OpSys (RGB 0..1)
+  // Paleta VEXOR (RGB 0..1)
   const accent = hexToRgbString(options.storeColor || '#059669');
   const ink = '0.059 0.090 0.165'; // slate-900
   const slate700 = '0.200 0.255 0.333';
@@ -221,10 +221,10 @@ export function exportAuditReportToPDF(
     rect(0, 836, 595, 6, accent);
 
     if (isFirstPage) {
-      // Marca SuperPWA OpSys + Pill do tipo de auditoria
+      // Marca VEXOR + Pill do tipo de auditoria
       rect(margin, 804, 14, 14, accent);
       text('S', margin + 4.1, 807.5, 9, true, white);
-      text('SuperPWA OpSys', margin + 21, 807.5, 11.5, true, ink);
+      text('VEXOR', margin + 21, 807.5, 11.5, true, ink);
 
       const badgeW = approxWidth(categoryBadge, 7.5, true) + 16;
       const badgeX = margin + width - badgeW;
@@ -252,7 +252,7 @@ export function exportAuditReportToPDF(
     } else {
       // Cabeçalho compacto nas páginas seguintes
       rect(margin, 811, 9, 9, accent);
-      text('SuperPWA OpSys', margin + 14, 812, 9, true, ink);
+      text('VEXOR', margin + 14, 812, 9, true, ink);
       text(
         `${categoryBadge} • ${audit.department || 'GERAL'}`,
         margin + 125,
@@ -728,7 +728,7 @@ export function exportAuditReportToPDF(
   const contentStreams = pages.map((commands, index) => [
     ...commands,
     `q ${border} rg ${margin} 40 ${width} 0.8 re f Q`,
-    `BT ${muted} rg /F1 8 Tf ${margin} 25 Td (${encodePdfLiteral('SuperPWA OpSys  •  Relatório Operacional de Auditoria')}) Tj ET`,
+    `BT ${muted} rg /F1 8 Tf ${margin} 25 Td (${encodePdfLiteral('VEXOR  •  Relatório Operacional de Auditoria')}) Tj ET`,
     `BT ${muted} rg /F1 8 Tf 490 25 Td (${encodePdfLiteral(`Página ${index + 1} de ${pages.length}`)}) Tj ET`,
   ].join('\n'));
 

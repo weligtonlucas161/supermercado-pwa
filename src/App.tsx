@@ -181,7 +181,7 @@ function AppContent() {
       .then(result => {
         if (!result.success) setGoogleError(googleRecovery
           ? 'Use a conta Google vinculada à sua matrícula ativa.'
-          : result.message || 'Conta sem acesso ao SuperPWA.');
+          : result.message || 'Conta sem acesso ao VEXOR.');
       })
       .catch(error => setGoogleError(error instanceof Error ? error.message : 'Erro ao autenticar com Google.'))
       .finally(() => setGooglePending(false));

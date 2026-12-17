@@ -254,7 +254,7 @@ export const EmployeeDetailModal: React.FC<EmployeeDetailModalProps> = ({
             <p className="text-[10px] text-slate-500 dark:text-slate-400">
               {isEditing
                 ? 'Você pode redefinir a senha do operador caso ele tenha esquecido.'
-                : 'Esta senha permite ao operador acessar o sistema SuperPWA OpSys nesta loja.'}
+                : 'Esta senha permite ao operador acessar o sistema VEXOR nesta loja.'}
             </p>
           </div>
 

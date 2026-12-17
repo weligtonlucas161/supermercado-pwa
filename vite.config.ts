@@ -27,8 +27,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'sw-sync.js'],
         manifest: {
           id: '/',
-          name: 'SuperPWA OpSys - Gestão de Supermercado',
-          short_name: 'SuperPWA',
+          name: 'VEXOR - Gestão de Supermercado',
+          short_name: 'VEXOR',
           description: 'Sistema PWA operacional para supermercados: gestão de validades, estoque com alertas de ruptura, auditoria e sincronização offline.',
           theme_color: '#059669',
           background_color: '#0f172a',

@@ -665,7 +665,7 @@ export const ConfiguracoesTab: React.FC = () => {
         </div>
 
         <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-          Copyright © 2026 SuperPWA OpSys. Todos os direitos reservados.
+          Copyright © 2026 VEXOR. Todos os direitos reservados.
         </p>
         <p className="text-[10px] text-slate-400">
           Compatível com Chrome, Safari iOS, Edge e coletores Android Zebra / Honeywell.

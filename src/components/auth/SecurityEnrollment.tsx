@@ -344,7 +344,7 @@ export function SecurityEnrollment({ userId, matricula, oauthError, onLogout, ch
 
       {/* Rodapé discreto */}
       <footer className="w-full max-w-md mx-auto text-center text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
-        <span className="font-bold">Copyright © 2026 SuperPWA OpSys</span> — Todos os direitos reservados.
+        <span className="font-bold">Copyright © 2026 VEXOR</span> — Todos os direitos reservados.
       </footer>
     </div>
   );

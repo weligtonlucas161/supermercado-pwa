@@ -43,7 +43,7 @@ export const PWAUpdateToast: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <CheckCircle2 className="w-5 h-5 text-emerald-400" />
             <p className="text-xs font-medium text-slate-200">
-              SuperPWA pronto para funcionar 100% offline!
+              VEXOR pronto para funcionar 100% offline!
             </p>
           </div>
           <button

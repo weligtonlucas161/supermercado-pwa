@@ -214,7 +214,7 @@ export const RuptureHistoryChart: React.FC = () => {
           A apuração considera produtos zerados ou abaixo do estoque mínimo operacional.
         </span>
         <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-          SuperPWA Analytics
+          VEXOR Analytics
         </span>
       </div>
     </div>

@@ -23,7 +23,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({ isOpen, onClose }) => {
                 Termos de Uso & Política Operacional
               </h3>
               <p className="text-[11px] text-slate-400">
-                SuperPWA OpSys • Licença de Domínio Público (No-Copyright)
+                VEXOR • Licença de Domínio Público (No-Copyright)
               </p>
             </div>
           </div>

@@ -25,7 +25,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ compact = fa
           <Check className="w-5 h-5" />
         </div>
         <div>
-          <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">SuperPWA OpSys Instalado</h4>
+          <h4 className="text-xs font-bold text-slate-800 dark:text-slate-100">VEXOR Instalado</h4>
           <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
             O PWA já está ativo neste dispositivo.
           </p>
@@ -43,7 +43,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ compact = fa
               <Download className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-xs font-bold text-white">Instalar SuperPWA OpSys</h3>
+              <h3 className="text-xs font-bold text-white">Instalar VEXOR</h3>
               <p className="text-[11px] text-slate-300 mt-0.5">
                 Instale no coletor ou smartphone para usar o leitor e operar sem internet.
               </p>
@@ -66,7 +66,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ compact = fa
               className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-[0.99] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-md shadow-emerald-500/20 transition-all cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              Instalar SuperPWA OpSys
+              Instalar VEXOR
             </button>
           ) : isIOS ? (
             <button
