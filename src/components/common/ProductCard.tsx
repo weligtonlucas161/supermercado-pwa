@@ -190,7 +190,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       ? product.discountPercentage
       : autoMarkdown?.discountPercent || 0;
 
-  const cardBorderAndBg = semaphore
+  const cardBorderAndBg = product.expiryReview ? "border-rose-400 bg-rose-50/60 dark:bg-rose-950/20" : mode === "stock" && product.stock === 0 ? "border-slate-300 bg-slate-100 dark:bg-slate-800" : semaphore
     ? `${semaphore.borderClass} ${
         isRebaixaConfirmed
           ? 'bg-amber-50/70'
@@ -291,6 +291,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h4 className="text-xs font-bold text-slate-900 dark:text-white">{product.name}</h4>
+              {mode === 'stock' && product.lastStockImport && <span className="text-[10px] px-2 py-0.5 rounded-md font-bold bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                {({new:'Novo',in:'Aumento',out:'Redução',restocked:'Reabastecido',unchanged:'Sem alteração',zeroed:'Zerado',still_zero:'Sem estoque',baseline:'Saldo inicial'} as Record<string,string>)[product.lastStockImport.movement] || 'Importado'}
+                {product.lastStockImport.previous !== null && product.lastStockImport.current !== product.lastStockImport.previous && ' · '+(product.lastStockImport.current-product.lastStockImport.previous>0?'+':'')+(product.lastStockImport.current-product.lastStockImport.previous)}
+              </span>}
               {semaphore && (
                 <span className={`text-[10px] px-2 py-0.5 rounded-md font-bold border ${semaphore.badgeClass}`}>
                   {semaphore.label}
@@ -381,6 +385,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               </div>
             </div>
 
+            {product.expiryReview && <div className="text-xs font-bold text-rose-600 dark:text-rose-300">Vencidos: {product.expiryReview.expired} · Disponível estimado: {Math.max(0,product.stock-product.expiryReview.reserved)} · Aprovação pendente</div>}
             {mode === 'stock' && onUpdateStock && (
               <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-750 p-1 rounded-xl">
                 <button

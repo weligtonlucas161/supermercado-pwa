@@ -47,7 +47,6 @@ export const ValidadeTab: React.FC = () => {
     operator,
     hydrateProductsByIds,
     openScanner,
-    processExpiredProductsToAvaria,
     notifyExpiringProducts,
   } = useApp();
 
@@ -57,7 +56,6 @@ export const ValidadeTab: React.FC = () => {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [selectedFallbackProduct, setSelectedFallbackProduct] = useState<Product | null>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [autoMovedNotice, setAutoMovedNotice] = useState<number>(0);
 
   const store = currentUser?.loja_id || operator.loja_id || '';
   const auditScope = JSON.stringify([store, currentUser?.id, currentUser?.setor, currentUser?.cargo]);
@@ -227,49 +225,6 @@ export const ValidadeTab: React.FC = () => {
     });
   }, [conferredRowsByProductId, manualValiditiesByProductId, productById, store]);
 
-  // Move automaticamente produtos vencidos para Avaria (com trava anti-duplicidade) e notifica gestor/gerente
-  useEffect(() => {
-    if (!store || allEntries.length === 0) return;
-
-    const expiredLots: Array<{
-      product: Product;
-      expiresOn: string;
-      quantity: number;
-      manualValidityId?: string;
-    }> = [];
-
-    for (const entry of allEntries) {
-      for (const r of entry.conferredRows) {
-        if (getDaysUntilExpiry(r.expires_on) < 0 && r.quantity > 0) {
-          expiredLots.push({
-            product: entry.product,
-            expiresOn: r.expires_on,
-            quantity: r.quantity,
-          });
-        }
-      }
-      for (const m of entry.manualValidities) {
-        if (getDaysUntilExpiry(m.dueDate) < 0 && m.quantity > 0 && !m.autoAvariaProcessed) {
-          expiredLots.push({
-            product: entry.product,
-            expiresOn: m.dueDate,
-            quantity: m.quantity,
-            manualValidityId: m.id,
-          });
-        }
-      }
-    }
-
-    if (expiredLots.length === 0) return;
-
-    void processExpiredProductsToAvaria(expiredLots).then(moved => {
-      if (moved > 0) {
-        setAutoMovedNotice(prev => prev + moved);
-        loadConferredValidities();
-      }
-    });
-  }, [store, allEntries, processExpiredProductsToAvaria, loadConferredValidities]);
-
   // Notifica sobre produtos próximos do vencimento (0-15 dias)
   useEffect(() => {
     const expiringSoon = allEntries
@@ -380,26 +335,6 @@ export const ValidadeTab: React.FC = () => {
           <span className="text-[11px] font-bold text-amber-800">
             Semáforo ativo nas bordas
           </span>
-        </div>
-      )}
-
-      {autoMovedNotice > 0 && (
-        <div className="p-3 rounded-2xl border border-rose-300 bg-rose-50 text-xs text-rose-900 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <PackageX className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>
-              <strong>{autoMovedNotice}</strong>{' '}
-              {autoMovedNotice === 1 ? 'lote vencido foi movido' : 'lotes vencidos foram movidos'} automaticamente para{' '}
-              <strong>Avarias</strong> com notificação enviada a Gestor e Gerente.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setAutoMovedNotice(0)}
-            className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer shrink-0"
-          >
-            Ocultar
-          </button>
         </div>
       )}
 

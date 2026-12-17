@@ -24,10 +24,10 @@ import * as XLSX from 'xlsx';
 import { useApp } from '../../context/AppContext';
 import { SpreadsheetProductItem, SetorLoja, SETORES_DISPONIVEIS } from '../../types';
 import { 
-  uploadEncryptedProductsRealtime, 
   isSupabaseConfigured,
   loadStoreCategoryRules,
 } from '../../services/supabaseService';
+import { stageStockImport, stockImportRpc, type ImportSummary } from '../../services/stockImport';
 import { encryptProductList } from '../../utils/crypto';
 import { triggerScanBeep } from '../../utils/haptics';
 import { sanitizeSpreadsheetCell, sanitizeIdentifier, sanitizeBarcode, validatePositiveInt } from '../../utils/security';
@@ -47,7 +47,7 @@ interface ColumnOption {
 }
 
 export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ isOpen, onClose }) => {
-  const { addProduct, importProductsBatch, operator, refreshProductsFromDatabase } = useApp();
+  const { operator, refreshProductsFromDatabase } = useApp();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Estados de Conexão com Supabase
@@ -92,6 +92,10 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
   const [isEncrypting, setIsEncrypting] = useState(false);
 
   // Estados da Etapa 4: Sincronização Supabase e Exibição Descriptografada
+  const [completeSnapshot,setCompleteSnapshot]=useState(false);
+  const [importMode,setImportMode]=useState<'baseline'|'update'>('update');
+  const [summary,setSummary]=useState<ImportSummary|null>(null);
+  const [batchId,setBatchId]=useState('');
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState(false);
@@ -259,7 +263,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
     const endIdx = Math.min(matrix.length, Math.max(startIdx, eRow));
     const targetSlice = matrix.slice(startIdx, endIdx);
 
-    const items: SpreadsheetProductItem[] = targetSlice.map((row) => {
+    const items: SpreadsheetProductItem[] = targetSlice.filter(row => row.some(cell => String(cell ?? '').trim() !== '')).map((row) => {
       // 1. Descrição do produto (sanitizada contra XSS, SQLi e Formula Injection)
       const rawName = currentColMap.name >= 0 ? sanitizeSpreadsheetCell(row[currentColMap.name], 200) : '';
       const name = rawName ? (cleanNames ? beautifyProductName(rawName) : rawName) : '';
@@ -271,7 +275,8 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
       const ean = currentColMap.ean >= 0 ? sanitizeBarcode(row[currentColMap.ean], 32) : '';
       // 5. Quantidade
       const quantityRaw = currentColMap.quantity >= 0 ? row[currentColMap.quantity] : 0;
-      const quantity = validatePositiveInt(String(quantityRaw ?? 0).replace(/[^0-9]/g, ''), 0);
+      const rawQuantity = String(quantityRaw ?? '').trim();
+      const quantity = /^\d+(?:[.,]0+)?$/.test(rawQuantity) ? Number(rawQuantity.replace(',', '.')) : -1;
       // 6. Categoria/departamento (opcional na planilha; quando vazia, genérica
       //    ou abreviada é classificada automaticamente pela descrição)
       const sourceCategory = currentColMap.category >= 0
@@ -285,6 +290,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
       const errors: string[] = [];
       if (!name) errors.push('Descrição ausente');
       if (!ean) errors.push('EAN ausente');
+      if (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > 10000000) errors.push('Quantidade inválida');
 
       return {
         name,
@@ -349,6 +355,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
   // =========================================================================
   const handleStartEncryption = async () => {
     const validItems = mappedItems.filter(i => i.isValid);
+    if (mappedItems.some(i=>!i.isValid) || new Set(validItems.map(i=>i.ean)).size !== validItems.length) { setErrorMessage('Corrija as linhas inválidas ou códigos duplicados antes de importar.'); return; }
     if (validItems.length === 0) {
       setErrorMessage('Nenhum item válido para criptografar. Verifique o mapeamento das colunas.');
       return;
@@ -385,65 +392,23 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
   // =========================================================================
   // ETAPA 4: SINCRONIZAÇÃO COM BACKEND SUPABASE & EXIBIÇÃO NO SOFTWARE
   // =========================================================================
-  const handleStartSync = async (
-    encryptedList = encryptedPayloads
-  ) => {
-    setStep(4);
-    setIsUploading(true);
-    setUploadProgress(0);
-    setUploadSuccess(false);
-    setErrorMessage(null);
-
+  const handleStartSync = async (encryptedList=encryptedPayloads) => {
+    setStep(4); setIsUploading(true); setUploadProgress(0); setUploadSuccess(false); setErrorMessage(null); setDbSaveStatus('IDLE'); setSummary(null);
+    const id=crypto.randomUUID(); setBatchId(id);
     try {
-      // 1. Upload em tempo real para o banco de dados oficial Synk
-      const res = await uploadEncryptedProductsRealtime(
-        encryptedList,
-        (uploaded, total, pct) => {
-          setUploadProgress(pct);
-        },
-        {
-          lojaId: operator.loja_id || '',
-          operatorMatricula: operator.code || '',
-          operatorNome: operator.name || 'Operador',
-        }
-      );
-
-      // 2. Gravação Segura no estoque do App isolada por setor:
-      // O setor selecionado é estritamente aplicado a estes produtos, e produtos de OUTROS setores são 100% PRESERVADOS!
-      const itemsToBatch: SpreadsheetProductItem[] = encryptedList.map(item => ({
-        name: item.original.name,
-        supplierCode: item.original.supplierCode,
-        reducedCode: item.original.reducedCode,
-        ean: item.original.ean,
-        quantity: item.original.quantity,
-        setor: selectedSetor,
-        sector: selectedSetor,
-        department: item.original.department,
-        brand: item.original.brand,
-      }));
-      importProductsBatch(itemsToBatch, selectedSetor, operator.loja_id || '');
-
-      setIsUploading(false);
-
-      if (res.success) {
-        setUploadSuccess(true);
-        setDbSaveStatus('SAVED_TO_SUPABASE');
-        triggerScanBeep(true);
-        refreshProductsFromDatabase();
-      } else if (res.isLocalOnly) {
-        setUploadSuccess(false);
-        setDbSaveStatus('LOCAL_ONLY');
-      } else {
-        setUploadSuccess(false);
-        setDbSaveStatus('ERROR');
-        setErrorMessage(res.error || 'Falha ao gravar no banco de dados Supabase.');
-      }
-    } catch (err) {
-      console.error('Erro na sincronização:', err);
-      setIsUploading(false);
-      setDbSaveStatus('ERROR');
-      setErrorMessage('Ocorreu um erro durante a sincronização com o banco de dados.');
-    }
+      const preview=await stageStockImport(operator.loja_id||'',id,fileName||'Planilha',selectedSetor,completeSnapshot,importMode,encryptedList,setUploadProgress);
+      setSummary(preview);
+    } catch(err) { setDbSaveStatus('ERROR'); setErrorMessage(err instanceof Error?err.message:'Falha na comparação.'); }
+    finally { setIsUploading(false); }
+  };
+  const handleApply = async () => {
+    if (!batchId || !summary || isUploading) return;
+    setIsUploading(true);setDbSaveStatus('IDLE');setErrorMessage(null);
+    try {
+      await stockImportRpc('apply',operator.loja_id||'',batchId);
+      setUploadSuccess(true);setDbSaveStatus('SAVED_TO_SUPABASE'); triggerScanBeep(true); refreshProductsFromDatabase();
+    } catch(err) {setDbSaveStatus('ERROR');setErrorMessage(err instanceof Error?err.message:'Falha ao aplicar.');}
+    finally {setIsUploading(false);}
   };
 
   const validItemsCount = mappedItems.filter(i => i.isValid).length;
@@ -985,6 +950,13 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
         {/* ================================================================= */}
         {step === 4 && (
           <div className="py-4 space-y-4 overflow-y-auto flex-1">
+            {summary && <div className="p-4 rounded-2xl border border-slate-300 dark:border-slate-700 space-y-2 text-xs">
+              <h4 className="font-bold">Comparação do estoque — {selectedSetor}</h4>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">{Object.entries({new:'Novos',out:'Redução',in:'Aumento',restocked:'Reabastecidos',unchanged:'Sem alteração',zeroed:'Zerados',absent:'Ausentes'}).map(([k,label])=><div key={k}>{label}: <strong>{Number(summary[k]||0)}</strong></div>)}</div>
+              {summary.large_reduction && <p className="text-rose-600 font-bold">Atenção: redução superior a 30% no total comparado. Confira a planilha.</p>}
+              <p>Vencidos auditados serão conciliados e sinalizados em Avarias, aguardando aprovação.</p>
+              {!uploadSuccess && <button type="button" disabled={isUploading} onClick={handleApply} className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-bold disabled:opacity-50">Confirmar importação</button>}
+            </div>}
             {/* Status do Upload e Gravação no Banco */}
             {dbSaveStatus === 'SAVED_TO_SUPABASE' && (
               <div className="p-4 rounded-3xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between">
@@ -1031,7 +1003,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleStartSync(encryptedPayloads)}
+                  onClick={() => summary ? handleApply() : handleStartSync(encryptedPayloads)}
                   className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 transition"
                 >
                   Tentar Novamente
@@ -1057,7 +1029,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleStartSync(encryptedPayloads)}
+                  onClick={() => summary ? handleApply() : handleStartSync(encryptedPayloads)}
                   className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shrink-0 transition"
                 >
                   Tentar Novamente
@@ -1158,6 +1130,10 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
             </>
           )}
 
+          {step === 2 && <div className="w-full text-xs space-y-1">
+            <label className="flex items-center gap-2"><input type="checkbox" checked={completeSnapshot} onChange={e=>setCompleteSnapshot(e.target.checked)}/> Estoque completo do setor: produtos ausentes serão zerados</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={importMode==='baseline'} onChange={e=>setImportMode(e.target.checked?'baseline':'update')}/> Estoque inicial (sem interpretar diferenças como movimentações)</label>
+          </div>}
           {step === 2 && (
             <>
               <button
@@ -1193,7 +1169,7 @@ export const ImportSpreadsheetModal: React.FC<ImportSpreadsheetModalProps> = ({ 
                 disabled={isUploading}
                 className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-emerald-600/20 flex items-center gap-1.5 transition cursor-pointer"
               >
-                <Check className="w-4 h-4" /> Concluir e Visualizar no Estoque
+                <Check className="w-4 h-4" /> {uploadSuccess ? "Concluir e visualizar no estoque" : "Fechar"}
               </button>
             </div>
           )}

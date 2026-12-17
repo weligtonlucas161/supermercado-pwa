@@ -10,6 +10,7 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
+import { StockExpiryReviews } from './StockExpiryReviews';
 import { useApp } from '../../context/AppContext';
 import { AvariaItem, TIPOS_AVARIA, TipoAvaria } from '../../types';
 import { sanitizeBarcode, sanitizeIdentifier, sanitizeText, validateEnum, validatePositiveInt } from '../../utils/security';
@@ -126,6 +127,9 @@ export const EstoqueAvariasTab: React.FC = () => {
       return;
     }
 
+    if (tipoAvaria==='Prazo de validade expirado' && buscarProduto(codigo)?.expiryReview) {
+      setErro('Este produto possui conciliação de vencimento pendente. Use a aprovação da gerência.'); return;
+    }
     setEnviando(true);
     const res = await addAvaria({
       loja_id: sanitizeIdentifier(operator.loja_id || '', 64),
@@ -170,6 +174,7 @@ export const EstoqueAvariasTab: React.FC = () => {
 
   return (
     <div className="space-y-4 animate-in fade-in duration-300">
+      <StockExpiryReviews />
       {/* ============================ CABEÇALHO ============================ */}
       <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3">
         <div className="flex items-start gap-3">

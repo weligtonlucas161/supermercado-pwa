@@ -27,6 +27,8 @@ export interface Product {
   department?: string; // Categoria/departamento comercial (ex: Bebidas Não Alcoólicas, Limpeza)
   brand?: string; // Marca identificada automaticamente (ex: Coca-Cola, Nestlé, Ypê)
   stock: number;
+  expiryReview?: { id: string; expired: number; covered: number; reserved: number; lots: Record<string,number> };
+  lastStockImport?: { movement: string; previous: number | null; current: number };
   minStock: number;
   price: number;
   suggestedDiscountPrice?: number; // Preço sugerido de rebaixa baseado em vencimento x quantidade
