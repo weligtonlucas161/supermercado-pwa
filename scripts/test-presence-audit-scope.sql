@@ -1,0 +1,31 @@
+-- Transactional smoke test: creates temporary rows and rolls all changes back.
+begin;
+do $test$
+declare p record; session_key text := 'scope-test-' || gen_random_uuid()::text; report_count int;
+begin
+ select id,loja_id,setor from public.produtos where setor is not null limit 1 into p;
+ if p.id is null then raise exception 'No catalog sample'; end if;
+ insert into public.auditoria_presenca_sessoes(id,loja_id,setor,tipo,iniciada_por_nome,iniciada_por_matricula,produto_ids,chave_auditoria,timestamp)
+ values(session_key,p.loja_id,p.setor,'PRESENCA','TESTE ROLLBACK','TESTE',array[p.id],session_key,(extract(epoch from now())*1000)::bigint-18000001);
+ begin
+  insert into public.auditoria_presenca_sessoes(id,loja_id,setor,tipo,iniciada_por_nome,iniciada_por_matricula,produto_ids,chave_auditoria)
+  values(session_key||'-invalid',p.loja_id,p.setor,'PRESENCA','TESTE','TESTE',array['invalid'],session_key||'-invalid');
+  raise exception 'Invalid scope incorrectly allowed';
+ exception when check_violation then null; end;
+ begin
+  update public.auditoria_presenca_sessoes set produto_ids=array['invalid'] where id=session_key;
+  raise exception 'Scope modification incorrectly allowed';
+ exception when check_violation then null; end;
+ begin
+ insert into public.auditoria_presenca_bips(id,sessao_id,loja_id,produto_id,codigo_barras,produto_nome,setor,operador_matricula,operador_nome)
+ values(session_key||'-invalid',session_key,p.loja_id,'invalid','123','TESTE',p.setor,'TESTE','TESTE');
+ raise exception 'Out-of-scope scan incorrectly allowed';
+ exception when check_violation then null; end;
+ insert into public.auditoria_presenca_bips(id,sessao_id,loja_id,produto_id,codigo_barras,produto_nome,setor,operador_matricula,operador_nome)
+ values(session_key||'-valid',session_key,p.loja_id,p.id,'123','TESTE',p.setor,'TESTE','TESTE');
+ update public.auditoria_presenca_sessoes set status='CONCLUIDA' where id=session_key;
+ select count(*) into report_count from public.auditoria_produtos where sessao_id=session_key;
+ if report_count <> 1 or not exists (select 1 from public.auditoria_produtos where sessao_id=session_key and status_presenca='CONFIRMADO') then raise exception 'Timeout scope mismatch: %',report_count; end if;
+end;
+$test$;
+rollback;

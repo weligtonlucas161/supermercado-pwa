@@ -2500,6 +2500,7 @@ export interface DbActiveAuditSession {
   iniciada_por_matricula: string;
   status: 'ATIVA' | 'PAUSADA' | 'CONCLUIDA';
   retomada?: boolean;
+  produto_ids?: string[] | null;
   data_auditoria?: string;
   hora_auditoria?: string;
   chave_auditoria?: string;
@@ -2638,6 +2639,7 @@ export async function startAuditSessionInDatabase(data: {
   tipo?: AuditSessionTipo;
   matricula: string;
   nome: string;
+  selectedProductIds?: string[];
 }): Promise<{ success: boolean; session?: DbActiveAuditSession; error?: string }> {
   const cleanLojaId = sanitizeIdentifier(data.lojaId, 64);
   const cleanSetor = sanitizeText(data.setor || 'GERAL', 64);
@@ -2648,11 +2650,15 @@ export async function startAuditSessionInDatabase(data: {
   const { dataAuditoria, horaAuditoria, chaveAuditoria } = buildAuditCompositeParts(cleanLojaId, cleanSetor, nowMs);
   const sessaoId = `${chaveAuditoria}__${tipo.toLowerCase()}_${Math.random().toString(36).substring(2, 6)}`;
 
+  if (data.selectedProductIds && (!client || !isSupabaseConfigured() || !data.selectedProductIds.length)) {
+    return { success: false, error: 'Seleção de produtos indisponível.' };
+  }
   const newSession: DbActiveAuditSession = {
     id: sessaoId,
     loja_id: cleanLojaId,
     setor: cleanSetor,
     tipo,
+    ...(data.selectedProductIds ? { produto_ids: [...new Set(data.selectedProductIds)] } : {}),
     iniciada_por_nome: cleanNome,
     iniciada_por_matricula: cleanMatricula,
     status: 'ATIVA',
@@ -2678,20 +2684,27 @@ export async function startAuditSessionInDatabase(data: {
         hora_auditoria: newSession.hora_auditoria,
         chave_auditoria: newSession.chave_auditoria,
         timestamp: newSession.timestamp,
+        ...(newSession.produto_ids ? { produto_ids: newSession.produto_ids } : {}),
       });
 
       if (error) {
+        if (data.selectedProductIds) return { success: false, error: error.message };
         console.warn('Aviso insert sessao auditoria:', error.message);
       }
     } catch (err) {
+      if (data.selectedProductIds) return { success: false, error: 'Não foi possível salvar os produtos selecionados.' };
       console.warn('Erro ao salvar sessão de auditoria no Supabase:', err);
     }
   }
 
   if (typeof window !== 'undefined') {
-    const active = await fetchActiveAuditSessions(cleanLojaId);
-    const updated = [newSession, ...active.filter(s => s.id !== newSession.id)];
-    localStorage.setItem(LOCAL_ACTIVE_SESSIONS_KEY, JSON.stringify(updated));
+    try {
+      const active = await fetchActiveAuditSessions(cleanLojaId);
+      const updated = [newSession, ...active.filter(s => s.id !== newSession.id)];
+      localStorage.setItem(LOCAL_ACTIVE_SESSIONS_KEY, JSON.stringify(updated));
+    } catch {
+      // A falha de cache não invalida uma sessão já persistida no servidor.
+    }
   }
 
   return { success: true, session: newSession };
@@ -2706,14 +2719,22 @@ export async function fetchSessionBipsFromDatabase(sessaoId: string): Promise<Db
 
   if (client && isSupabaseConfigured()) {
     try {
-      const { data, error } = await client
-        .from('auditoria_presenca_bips')
-        .select('*')
-        .eq('sessao_id', cleanSessaoId)
-        .order('timestamp', { ascending: false });
-
-      if (!error && data) {
-        const decrypted = (data as DbAuditBip[]).map(b => ({
+      const allBips: DbAuditBip[] = [];
+      const pageSize = 500;
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await client
+          .from('auditoria_presenca_bips')
+          .select('*')
+          .eq('sessao_id', cleanSessaoId)
+          .order('timestamp', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, from + pageSize - 1);
+        if (error || !data) throw error || new Error('Bips indisponíveis');
+        allBips.push(...data as DbAuditBip[]);
+        if (data.length < pageSize) break;
+      }
+      {
+        const decrypted = allBips.map(b => ({
           ...b,
           codigo_barras: sanitizeBarcode(decryptSingleField(b.codigo_barras)),
           produto_nome: decryptSingleField(b.produto_nome),
@@ -2843,6 +2864,7 @@ export async function finalizeAuditSessionInDatabase(data: {
   horaAuditoria?: string;
   chaveAuditoria?: string;
   confirmedItems: Array<{
+    productId?: string;
     name: string;
     ean: string;
     reducedCode?: string;
@@ -2853,6 +2875,7 @@ export async function finalizeAuditSessionInDatabase(data: {
     systemQuantity?: number;
   }>;
   pendingItems: Array<{
+    productId?: string;
     name: string;
     ean: string;
     reducedCode?: string;
@@ -2940,10 +2963,10 @@ export async function finalizeAuditSessionInDatabase(data: {
           const qtdFisica = tipo === 'INVENTARIO' ? validatePositiveInt(c.physicalQuantity ?? 0, 0) : null;
           const divergencia = tipo === 'INVENTARIO' && qtdFisica !== null ? qtdFisica - qtdSistema : null;
           return {
-            id: `${chaveAuditoria}_${cleanEan}`,
+            id: c.productId ? `${cleanSessaoId}:scope:${c.productId}` : `${chaveAuditoria}_${cleanEan}`,
             sessao_id: cleanSessaoId,
             loja_id: cleanLojaId,
-            produto_id: cleanEan,
+            produto_id: c.productId || cleanEan,
             codigo_barras: encryptSingleField(cleanEan),
             plu: cleanPlu ? encryptSingleField(cleanPlu) : null,
             nome: encryptSingleField(cleanName),
@@ -2968,10 +2991,10 @@ export async function finalizeAuditSessionInDatabase(data: {
           const qtdFisica = tipo === 'INVENTARIO' ? 0 : null;
           const divergencia = tipo === 'INVENTARIO' ? -qtdSistema : null;
           return {
-            id: `${chaveAuditoria}_${cleanEan}`,
+            id: p.productId ? `${cleanSessaoId}:scope:${p.productId}` : `${chaveAuditoria}_${cleanEan}`,
             sessao_id: cleanSessaoId,
             loja_id: cleanLojaId,
-            produto_id: cleanEan,
+            produto_id: p.productId || cleanEan,
             codigo_barras: encryptSingleField(cleanEan),
             plu: cleanPlu ? encryptSingleField(cleanPlu) : null,
             nome: encryptSingleField(cleanName),
@@ -3272,6 +3295,7 @@ export async function confirmMissingAuditProductInDatabase(data: {
   sessaoId: string;
   lojaId: string;
   ean: string;
+  productId?: string;
   operadorNome: string;
   operadorMatricula: string;
   newConfirmedCount: number;
@@ -3293,7 +3317,7 @@ export async function confirmMissingAuditProductInDatabase(data: {
       })
       .eq('sessao_id', cleanSessaoId)
       .eq('loja_id', cleanLojaId)
-      .eq('produto_id', cleanEan);
+      .eq('produto_id', data.productId || cleanEan);
 
     await client
       .from('auditorias_finalizadas')

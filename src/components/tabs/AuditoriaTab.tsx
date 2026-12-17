@@ -114,6 +114,25 @@ export const AuditoriaTab: React.FC = () => {
     loadProductsForSector,
   } = useApp();
   const [isLoadingSectorProducts, setIsLoadingSectorProducts] = useState(false);
+  const [presenceSelection, setPresenceSelection] = useState<{sector: SetorLoja; store: string; products: Product[]} | null>(null);
+  const [presenceIds, setPresenceIds] = useState<Set<string>>(new Set());
+  const [presenceQuery, setPresenceQuery] = useState('');
+  const [presenceLimit, setPresenceLimit] = useState(30);
+  const presenceStartLock = useRef(false);
+  const sessionScopeRef = useRef<Set<string> | null>(null);
+  const [sessionScope, setSessionScope] = useState<Set<string> | null>(null);
+  const setScope = (ids?: string[] | null) => {
+    const scope = ids ? new Set(ids) : null;
+    sessionScopeRef.current = scope;
+    setSessionScope(scope);
+  };
+  const presenceResults = useMemo(() => (presenceSelection?.products ?? []).filter(
+    p => !presenceQuery.trim() || matchesProductSearch(p, presenceQuery)
+  ), [presenceSelection, presenceQuery]);
+  useEffect(() => {
+    setPresenceSelection(null);
+    setPresenceIds(new Set());
+  }, [operator.loja_id, currentUser?.id]);
 
   // Interface Ativa das 4 requeridas
   const [activeInterface, setActiveInterface] = useState<AuditoriaInterface>('presenca');
@@ -320,7 +339,7 @@ export const AuditoriaTab: React.FC = () => {
 
   // Produtos em ruptura no setor da sessão ativa (estoque <= mínimo ou zerado)
   const activeSessionRupturas = products.filter(
-    p => p.category?.toUpperCase() === sessionSetor.toUpperCase() && (p.stock <= (p.minStock ?? 5) || p.stock === 0)
+    p => (!sessionScope || sessionScope.has(p.id)) && p.category?.toUpperCase() === sessionSetor.toUpperCase() && (p.stock <= (p.minStock ?? 5) || p.stock === 0)
   );
 
   // Listas Otimizadas para Renderização Leve (Zero Lag no DOM)
@@ -378,6 +397,7 @@ export const AuditoriaTab: React.FC = () => {
       const eansToRemoveFromPending = new Set<string>();
 
       bips.forEach(b => {
+        if (sessionScopeRef.current && !sessionScopeRef.current.has(b.produto_id)) return;
         const cleanBipEan = (b.codigo_barras || '').replace(/[^0-9A-Za-z]/g, '').trim();
         if (!knownEans.has(cleanBipEan)) {
           knownEans.add(cleanBipEan);
@@ -480,6 +500,7 @@ export const AuditoriaTab: React.FC = () => {
       },
       (newBip) => {
         if (!currentSessionIdRef.current || newBip.sessao_id !== currentSessionIdRef.current) return;
+        if (sessionScopeRef.current && !sessionScopeRef.current.has(newBip.produto_id)) return;
         
         const cleanEan = (newBip.codigo_barras || '').replace(/[^0-9A-Za-z]/g, '').trim();
         const alreadyInConfirmados = confirmadosRef.current.some(
@@ -698,7 +719,7 @@ export const AuditoriaTab: React.FC = () => {
     triggerBorderFlash('red');
     setLastBipFeedback({
       type: 'error',
-      message: `Código ${cleanEan} não consta nos pendentes deste setor (${sessionSetor}).`,
+      message: `Código ${cleanEan} não consta nos itens pendentes desta auditoria (${sessionSetor}).`,
       ean: cleanEan,
     });
   }, [operator.name, operator.loja_id, operator.code, operator.matricula, operator.role, operator.setor_restrito, sessionSetor, triggerBorderFlash]);
@@ -952,8 +973,8 @@ export const AuditoriaTab: React.FC = () => {
   // =========================================================================
   // AÇÕES DA AUDITORIA (PRESENÇA E INVENTÁRIO CEGO) COM TEMPO REAL
   // =========================================================================
-  const handleStartAuditSession = async (tipo: 'PRESENCA' | 'INVENTARIO' = 'PRESENCA') => {
-    if (isLoadingSectorProducts) return;
+  const handleStartAuditSession = async (tipo: 'PRESENCA' | 'INVENTARIO' = 'PRESENCA', selection?: Product[]) => {
+    if (isLoadingSectorProducts || presenceStartLock.current || isAuditing) return;
     if (readAuditParticipation(auditKey) || activeRemoteSessions.some(session => session.iniciada_por_matricula === myMatricula)) {
       setLastBipFeedback({ type: 'warning', message: 'Retome e finalize sua auditoria ativa antes de iniciar outra.' });
       return;
@@ -971,16 +992,26 @@ export const AuditoriaTab: React.FC = () => {
       }
     }
 
+    if (tipo === 'PRESENCA' && !effectiveOnline) {
+      setLastBipFeedback({ type: 'warning', message: 'Conecte-se para iniciar uma auditoria de presença e salvar a seleção.' });
+      return;
+    }
+    presenceStartLock.current = true;
     setIsLoadingSectorProducts(true);
     let sectorProducts: Product[] = [];
     try {
-      const fetched = await loadProductsForSector(selectedSetor);
-      sectorProducts = fetched.length > 0
-        ? fetched
-        : products.filter(p => p.category?.toUpperCase() === selectedSetor.toUpperCase());
+      const fetched = selection ?? await loadProductsForSector(selectedSetor);
+      sectorProducts = tipo === 'PRESENCA'
+        ? fetched.filter(p => p.loja_id === operator.loja_id && p.category?.trim().toUpperCase() === selectedSetor.toUpperCase())
+        : fetched.length > 0 ? fetched : products.filter(p => p.category?.toUpperCase() === selectedSetor.toUpperCase());
     } catch {
+      if (tipo === 'PRESENCA') {
+        setLastBipFeedback({ type: 'error', message: 'Não foi possível carregar os produtos. Tente novamente.' });
+        return;
+      }
       sectorProducts = products.filter(p => p.category?.toUpperCase() === selectedSetor.toUpperCase());
     } finally {
+      presenceStartLock.current = false;
       setIsLoadingSectorProducts(false);
     }
 
@@ -992,8 +1023,39 @@ export const AuditoriaTab: React.FC = () => {
       return;
     }
 
-    const nowMs = Date.now();
-    const participation = { type: tipo, startedAt: nowMs, store: operator.loja_id || '', sector: selectedSetor };
+    if (tipo === 'PRESENCA' && !selection) {
+      setPresenceSelection({ sector: selectedSetor, store: operator.loja_id || '', products: sectorProducts });
+      setPresenceIds(new Set());
+      setPresenceQuery('');
+      setPresenceLimit(30);
+      setLastBipFeedback(null);
+      return;
+    }
+    let remoteSession: DbActiveAuditSession | undefined;
+    const scope = tipo === 'PRESENCA' ? sectorProducts.map(p => p.id) : undefined;
+    if (scope) {
+      if (!presenceSelection || presenceSelection.sector !== selectedSetor || presenceSelection.store !== operator.loja_id) return;
+      presenceStartLock.current = true;
+      setIsLoadingSectorProducts(true);
+      try {
+        const result = await startAuditSessionInDatabase({
+          lojaId: operator.loja_id || '', setor: selectedSetor, tipo, nome: operator.name || 'Operador',
+          matricula: operator.code || operator.matricula || '', selectedProductIds: scope,
+        });
+        if (!result.success || !result.session) throw new Error(result.error || 'Falha ao iniciar.');
+        remoteSession = result.session;
+      } catch {
+        setLastBipFeedback({ type: 'error', message: 'Não foi possível salvar a seleção. Confira a conexão e tente novamente.' });
+        return;
+      } finally {
+        setIsLoadingSectorProducts(false);
+        presenceStartLock.current = false;
+      }
+    }
+    setScope(scope);
+    setPresenceSelection(null);
+    const nowMs = remoteSession?.timestamp ?? Date.now();
+    const participation = { type: tipo, startedAt: nowMs, store: operator.loja_id || '', sector: selectedSetor, sessionId: remoteSession?.id, selected: scope };
     writeAuditParticipation(auditKey, participation);
     const startTimeFormatted = new Date(nowMs).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
@@ -1023,6 +1085,12 @@ export const AuditoriaTab: React.FC = () => {
     setLastBipFeedback(null);
     triggerScanBeep(true);
 
+    if (remoteSession) {
+      setCurrentSessionId(remoteSession.id);
+      currentSessionIdRef.current = remoteSession.id;
+      refreshRemoteSessions();
+      return;
+    }
     const lojaId = operator.loja_id || '';
     startAuditSessionInDatabase({
       lojaId,
@@ -1086,18 +1154,27 @@ export const AuditoriaTab: React.FC = () => {
       ? loadedSector
       : products.filter(p => p.category?.toUpperCase() === sess.setor.toUpperCase());
     const byCode = new Map(catalog.map(item => [item.ean, item]));
+    const scope = sess.produto_ids ?? null;
+    const scopeSet = scope ? new Set(scope) : null;
+    const scopedCatalog = scopeSet ? catalog.filter(item => scopeSet.has(item.id) && item.loja_id === sess.loja_id) : catalog;
+    if (scope && !snapshot && scopedCatalog.length !== scope.length) {
+      setLastBipFeedback({ type: 'warning', message: 'Não foi possível carregar todos os produtos selecionados. Confira a conexão e tente novamente.' });
+      return;
+    }
     const sectorProducts = snapshot?.pendingList ? snapshot.pendingList.map(item => ({
       ...byCode.get(item.ean),
-      id: item.productId || byCode.get(item.ean)?.id || item.ean,
+      id: (scope && item.productId) || byCode.get(item.ean)?.id || item.productId || item.ean,
       name: item.name, ean: item.ean, reducedCode: item.reducedCode,
       category: sess.setor, loja_id: sess.loja_id, stock: item.systemQuantity ?? item.stock ?? 0,
       minStock: byCode.get(item.ean)?.minStock ?? 5, price: byCode.get(item.ean)?.price ?? 0,
-    })) : catalog;
+    })) : scopedCatalog;
 
+    setScope(scope);
+    setPresenceSelection(null);
     setSessionTipo(sessTipo);
     sessionTipoRef.current = sessTipo;
     setActiveInterface(sessTipo === 'INVENTARIO' ? 'inventario' : 'presenca');
-    writeAuditParticipation(auditKey, { type: sessTipo, startedAt: sess.timestamp, store: operator.loja_id || '', sector: sess.setor, sessionId: sess.id });
+    writeAuditParticipation(auditKey, { type: sessTipo, startedAt: sess.timestamp, store: operator.loja_id || '', sector: sess.setor, sessionId: sess.id, selected: scope ?? undefined });
     setCurrentSessionId(sess.id);
     currentSessionIdRef.current = sess.id;
     setSessionSetor(sess.setor as SetorLoja);
@@ -1119,13 +1196,14 @@ export const AuditoriaTab: React.FC = () => {
       const bips = await fetchSessionBipsFromDatabase(sess.id);
       const bipMap = new Map<string, DbAuditBip>();
       bips.forEach(b => {
+        if (scopeSet && !scopeSet.has(b.produto_id)) return;
         const clean = (b.codigo_barras || '').replace(/[^0-9A-Za-z]/g, '').trim();
         bipMap.set(clean, b);
         if (b.operador_nome) initialParticipants.add(b.operador_nome);
       });
 
       const initConfirmed: ConfirmedProductItem[] = (snapshot?.confirmedList ?? []).map(item => ({
-        ...item, id: item.productId || byCode.get(item.ean)?.id || item.ean,
+        ...item, id: (scope && item.productId) || byCode.get(item.ean)?.id || item.productId || item.ean,
       }));
       const initPendentes: Product[] = [];
 
@@ -1240,7 +1318,7 @@ export const AuditoriaTab: React.FC = () => {
     const manualScansCount = 0;
 
     const sectorProducts = products.filter(
-      p => p.category?.toUpperCase() === sessionSetor.toUpperCase()
+      p => (!sessionScopeRef.current || sessionScopeRef.current.has(p.id)) && p.category?.toUpperCase() === sessionSetor.toUpperCase()
     );
     const productStockByEan = new Map<string, number>();
     sectorProducts.forEach(sp => {
@@ -1286,6 +1364,7 @@ export const AuditoriaTab: React.FC = () => {
         confirmedItems: confirmados.map(c => {
           const cleanEan = (c.ean || '').replace(/[^0-9A-Za-z]/g, '').trim();
           return {
+            productId: sessionScopeRef.current ? c.id : undefined,
             name: c.name,
             ean: c.ean,
             reducedCode: c.reducedCode,
@@ -1297,6 +1376,7 @@ export const AuditoriaTab: React.FC = () => {
           };
         }),
         pendingItems: pendentes.map(p => ({
+          productId: sessionScopeRef.current ? p.id : undefined,
           name: p.name,
           ean: p.ean,
           reducedCode: p.reducedCode,
@@ -1338,6 +1418,7 @@ export const AuditoriaTab: React.FC = () => {
         const sysQty = productStockByEan.get(cleanEan) ?? 0;
         const physQty = c.physicalQuantity;
         return {
+          productId: sessionScopeRef.current ? c.id : undefined,
           name: c.name,
           ean: c.ean,
           reducedCode: c.reducedCode,
@@ -1351,6 +1432,7 @@ export const AuditoriaTab: React.FC = () => {
         };
       }),
       pendingList: pendentes.map(p => ({
+        productId: sessionScopeRef.current ? p.id : undefined,
         name: p.name,
         ean: p.ean,
         reducedCode: p.reducedCode,
@@ -1507,6 +1589,7 @@ export const AuditoriaTab: React.FC = () => {
 
     const nowTime = new Date().toLocaleTimeString('pt-BR');
     const newConfirmedEntry = {
+      productId: item.productId,
       name: item.name,
       ean: item.ean,
       reducedCode: item.reducedCode,
@@ -1540,6 +1623,7 @@ export const AuditoriaTab: React.FC = () => {
       sessaoId: selectedAuditForModal.id,
       lojaId: operator.loja_id || selectedAuditForModal.lojaId || '',
       ean: item.ean,
+      productId: item.productId,
       operadorNome: operator.name || 'Operador',
       operadorMatricula: operator.code || operator.matricula || '',
       newConfirmedCount,
@@ -1600,6 +1684,57 @@ export const AuditoriaTab: React.FC = () => {
       {/* =================================================================== */}
       {/* POP-UP DE INÍCIO DA SESSÃO DE AUDITORIA                             */}
       {/* =================================================================== */}
+      {activeInterface === 'presenca' && presenceSelection && !isAuditing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4">
+          <section role="dialog" aria-modal="true" aria-label="Selecionar produtos" className="w-full max-w-3xl max-h-[90vh] flex flex-col gap-3 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xl">
+            <OperationsPanelHeader icon={CheckSquare} title="Selecionar Produtos para Auditoria de Presença"
+              description={`Setor ${presenceSelection.sector} • ${presenceIds.size} de ${presenceSelection.products.length} selecionados`} />
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+              <input type="search" value={presenceQuery} disabled={isLoadingSectorProducts}
+                onChange={e => { setPresenceQuery(e.target.value); setPresenceLimit(30); }}
+                placeholder="Buscar por nome, EAN, reduzido ou fornecedor..."
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 py-2.5 pl-9 pr-3 text-sm" />
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs font-bold">
+              <button type="button" disabled={isLoadingSectorProducts} onClick={() => setPresenceIds(new Set(presenceSelection.products.map(p => p.id)))}
+                className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-300">Selecionar todo o estoque ({presenceSelection.products.length})</button>
+              {presenceQuery.trim() && <button type="button" disabled={isLoadingSectorProducts || !presenceResults.length}
+                onClick={() => setPresenceIds(prev => new Set([...prev, ...presenceResults.map(p => p.id)]))}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2">Selecionar filtrados ({presenceResults.length})</button>}
+              <button type="button" disabled={isLoadingSectorProducts || !presenceIds.size} onClick={() => setPresenceIds(new Set())}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 disabled:opacity-50">Limpar seleção</button>
+            </div>
+            <div className="overflow-y-auto min-h-0 flex-1 space-y-2">
+              <div className="grid gap-2 sm:grid-cols-2">
+                {presenceResults.slice(0, presenceLimit).map(item => {
+                  const selected = presenceIds.has(item.id);
+                  return <button type="button" key={item.id} aria-pressed={selected} disabled={isLoadingSectorProducts}
+                    onClick={() => setPresenceIds(prev => { const next = new Set(prev); if (next.has(item.id)) next.delete(item.id); else next.add(item.id); return next; })}
+                    className={`flex min-w-0 items-start justify-between gap-3 rounded-2xl border p-3.5 text-left transition ${selected ? 'border-emerald-500 bg-emerald-500/10 ring-2 ring-emerald-400/30' : 'border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800'}`}>
+                    <div className="min-w-0 space-y-1">
+                      <p className="break-words text-sm font-bold text-slate-900 dark:text-white">{item.name}</p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">Saldo em estoque: {item.stock} un.</p>
+                      <p className="break-words font-mono text-[11px] text-slate-500 dark:text-slate-400">EAN: {item.ean || '—'}{item.secondaryEan && ` • 2º EAN: ${item.secondaryEan}`}{item.reducedCode && ` • Reduzido: ${item.reducedCode}`}</p>
+                    </div>
+                    <span aria-hidden="true" className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border ${selected ? 'border-emerald-500 bg-emerald-600 text-white' : 'border-slate-300 dark:border-slate-600'}`}>{selected && <Check size={15} />}</span>
+                  </button>;
+                })}
+              </div>
+              {!presenceResults.length && <p className="p-5 text-center text-xs text-slate-400">Nenhum produto encontrado.</p>}
+              {presenceLimit < presenceResults.length && <button type="button" onClick={() => setPresenceLimit(limit => limit + 30)} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-2 text-xs font-bold">Carregar mais (+30)</button>}
+            </div>
+            {lastBipFeedback && <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">{lastBipFeedback.message}</p>}
+            <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs font-bold">
+              <button type="button" disabled={isLoadingSectorProducts} onClick={() => { setPresenceSelection(null); setLastBipFeedback(null); }} className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2.5">Voltar aos setores</button>
+              <button type="button" disabled={isLoadingSectorProducts || !presenceIds.size}
+                onClick={() => void handleStartAuditSession('PRESENCA', presenceSelection.products.filter(p => presenceIds.has(p.id)))}
+                className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-white disabled:opacity-50"><Play size={16}/>{isLoadingSectorProducts ? 'Iniciando...' : `Iniciar Auditoria (${presenceIds.size})`}</button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {showStartSessionPopup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-200">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl p-5 space-y-4">
@@ -1938,6 +2073,7 @@ export const AuditoriaTab: React.FC = () => {
                       <button
                         key={setor}
                         type="button"
+                        disabled={isLoadingSectorProducts}
                         onClick={() => setSelectedSetor(setor)}
                         className={`p-3 rounded-2xl text-xs font-black transition-all flex flex-col items-center justify-center gap-1 border cursor-pointer ${
                           isSelected
@@ -1963,7 +2099,7 @@ export const AuditoriaTab: React.FC = () => {
                     Regra de Auditoria de Presença:
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Ao iniciar, os <strong>{selectedSetorCount}</strong> produtos do setor <strong>{selectedSetor}</strong> entram em <strong>Pendentes</strong>. A confirmação é feita exclusivamente por bipagem via câmera; quando o anfitrião encerrar, todos os participantes fecham automaticamente.
+                    Selecione os produtos do setor <strong>{selectedSetor}</strong> ou todo o estoque do setor. Apenas os escolhidos entram em <strong>Pendentes</strong>. A confirmação é feita exclusivamente por bipagem via câmera; quando o anfitrião encerrar, todos os participantes fecham automaticamente.
                   </p>
                 </div>
 
@@ -1974,7 +2110,7 @@ export const AuditoriaTab: React.FC = () => {
                   className="px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 disabled:opacity-60 text-white text-xs font-black shadow-lg shadow-emerald-600/25 transition flex items-center justify-center gap-2 shrink-0 cursor-pointer"
                 >
                   <Play className="w-4 h-4" />
-                  <span>{isLoadingSectorProducts ? 'Carregando setor...' : 'Iniciar Auditoria de Presença'}</span>
+                  <span>{isLoadingSectorProducts ? 'Carregando setor...' : 'Selecionar Produtos'}</span>
                 </button>
               </div>
 
