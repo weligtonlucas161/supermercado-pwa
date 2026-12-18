@@ -138,6 +138,7 @@ export const LoginScreen: React.FC<{ oauthError?: string; recoveryNotice?: strin
           {/* Logo & Headline */}
           <div className="text-center space-y-2 [@media(max-height:700px)]:space-y-1">
             <h2 className="inline-flex rounded-xl bg-slate-950 px-3"><img src="/vexor.svg" alt="VEXOR" width="176" height="55" /></h2>
+            <p className="text-sm font-medium text-slate-700 dark:text-slate-200">Inteligência que Transforma Operações</p>
             <div>
               <p className="text-xs [@media(max-height:700px)]:text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                 {isSaasAdminLogin
