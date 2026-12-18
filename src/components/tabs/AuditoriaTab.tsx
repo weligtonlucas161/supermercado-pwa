@@ -1,9 +1,10 @@
+import { useAuditPages } from '../../hooks/useAuditPages';
 import {usage} from '../../services/usage';
 import { AuditTutorial, type AuditInterface } from './AuditTutorial';
 import { readAuditParticipation, writeAuditParticipation } from '../../services/auditParticipation';
 import { OperationsPanelHeader } from '../common/OperationsPanelHeader';
 import { ValidityAuditPanel } from './ValidityAuditPanel';
-import { fetchAuditReportsFromDatabase } from '../../services/supabaseService';
+import { fetchProductsByIdsFromSupabase, fetchAuditReportsFromDatabase } from '../../services/supabaseService';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { 
   CheckSquare, 
@@ -126,9 +127,10 @@ export const AuditoriaTab: React.FC = () => {
     sessionScopeRef.current = scope;
     setSessionScope(scope);
   };
-  const auditSelectionResults = useMemo(() => (auditSelection?.products ?? []).filter(
+  const pages = useAuditPages(operator.loja_id || '', auditSelection?.sector || '', auditSelectionQuery, products);
+  const auditSelectionResults = useMemo(() => pages.items.filter(
     p => !auditSelectionQuery.trim() || matchesProductSearch(p, auditSelectionQuery)
-  ), [auditSelection, auditSelectionQuery]);
+  ), [pages.items, auditSelectionQuery]);
   useEffect(() => {
     setAuditSelection(null);
     setAuditSelectionIds(new Set());
@@ -996,36 +998,16 @@ export const AuditoriaTab: React.FC = () => {
       setLastBipFeedback({ type: 'warning', message: 'Conecte-se para iniciar a auditoria e salvar a seleção.' });
       return;
     }
-    auditStartLock.current = true;
-    setIsLoadingSectorProducts(true);
-    let sectorProducts: Product[] = [];
-    try {
-      const fetched = selection ?? await loadProductsForSector(selectedSetor);
-      sectorProducts = fetched.filter(p => p.loja_id === operator.loja_id && p.category?.trim().toUpperCase() === selectedSetor.toUpperCase());
-    } catch {
-      setLastBipFeedback({ type: 'error', message: 'Não foi possível carregar os produtos. Tente novamente.' });
-      return;
-    } finally {
-      auditStartLock.current = false;
-      setIsLoadingSectorProducts(false);
-    }
-
-    if (sectorProducts.length === 0) {
-      setLastBipFeedback({
-        type: 'warning',
-        message: `O setor ${selectedSetor} ainda não possui produtos cadastrados no estoque. Importe uma planilha ou cadastre itens neste setor antes de iniciar.`,
-      });
-      return;
-    }
-
     if (!selection) {
-      setAuditSelection({ type: tipo, sector: selectedSetor, store: operator.loja_id || '', products: sectorProducts });
+      setAuditSelection({ type: tipo, sector: selectedSetor, store: operator.loja_id || '', products: [] });
       setAuditSelectionIds(new Set());
       setAuditSelectionQuery('');
-      setAuditSelectionLimit(30);
+      setAuditSelectionLimit(100);
       setLastBipFeedback(null);
       return;
     }
+    const sectorProducts = selection.filter(p=>p.loja_id===operator.loja_id && p.category?.trim().toUpperCase()===selectedSetor.toUpperCase());
+    if (!sectorProducts.length) return;
     if (!auditSelection || auditSelection.type !== tipo || auditSelection.sector !== selectedSetor ||
         auditSelection.store !== operator.loja_id) return;
     const scope = sectorProducts.map(p => p.id);
@@ -1118,7 +1100,7 @@ export const AuditoriaTab: React.FC = () => {
     }
     let loadedSector: Product[] = [];
     try {
-      loadedSector = await loadProductsForSector(sess.setor);
+      loadedSector = sess.produto_ids ? await fetchProductsByIdsFromSupabase(sess.loja_id, sess.produto_ids) : await loadProductsForSector(sess.setor);
     } catch {
       loadedSector = [];
     }
@@ -1660,18 +1642,18 @@ export const AuditoriaTab: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4">
           <section role="dialog" aria-modal="true" aria-label="Selecionar produtos" className="w-full max-w-3xl max-h-[90vh] flex flex-col gap-3 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-2xl">
             <OperationsPanelHeader icon={auditSelection.type === 'INVENTARIO' ? Boxes : CheckSquare} title={auditSelection.type === 'INVENTARIO' ? 'Selecionar Produtos para Inventário Cego' : 'Selecionar Produtos para Auditoria de Presença'}
-              description={`Setor ${auditSelection.sector} • ${auditSelectionIds.size} de ${auditSelection.products.length} selecionados`} />
+              description={`Setor ${auditSelection.sector} • ${auditSelectionIds.size} de ${pages.items.length} selecionados`} />
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
               <input type="search" value={auditSelectionQuery} disabled={isLoadingSectorProducts}
-                onChange={e => { setAuditSelectionQuery(e.target.value); setAuditSelectionLimit(30); }}
+                onChange={e => { setAuditSelectionQuery(e.target.value); setAuditSelectionLimit(100); }}
                 placeholder="Buscar por nome, EAN, reduzido ou fornecedor..."
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 py-2.5 pl-9 pr-3 text-sm" />
             </div>
             <div className="flex flex-wrap gap-2 text-xs font-bold">
-              <button type="button" disabled={isLoadingSectorProducts} onClick={() => setAuditSelectionIds(new Set(auditSelection.products.map(p => p.id)))}
-                className={`rounded-xl border px-3 py-2 ${auditSelection.type === 'INVENTARIO' ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'}`}>Selecionar todo o estoque ({auditSelection.products.length})</button>
-              {auditSelectionQuery.trim() && <button type="button" disabled={isLoadingSectorProducts || !auditSelectionResults.length}
+              <button type="button" disabled={isLoadingSectorProducts || pages.busy} onClick={async () => { const all=await pages.load(true); if(all)setAuditSelectionIds(new Set(all.map(p=>p.id))); }}
+                className={`rounded-xl border px-3 py-2 ${auditSelection.type === 'INVENTARIO' ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'}`}>Selecionar todo o estoque</button>
+              {auditSelectionQuery.trim() && <button type="button" disabled={isLoadingSectorProducts || pages.more || pages.busy || !auditSelectionResults.length}
                 onClick={() => setAuditSelectionIds(prev => new Set([...prev, ...auditSelectionResults.map(p => p.id)]))}
                 className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2">Selecionar filtrados ({auditSelectionResults.length})</button>}
               <button type="button" disabled={isLoadingSectorProducts || !auditSelectionIds.size} onClick={() => setAuditSelectionIds(new Set())}
@@ -1694,13 +1676,14 @@ export const AuditoriaTab: React.FC = () => {
                 })}
               </div>
               {!auditSelectionResults.length && <p className="p-5 text-center text-xs text-slate-400">Nenhum produto encontrado.</p>}
-              {auditSelectionLimit < auditSelectionResults.length && <button type="button" onClick={() => setAuditSelectionLimit(limit => limit + 30)} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-2 text-xs font-bold">Carregar mais (+30)</button>}
+              {pages.error && <p role="alert">{pages.error}</p>}
+              {(pages.more || auditSelectionLimit<auditSelectionResults.length) && <button type="button" disabled={pages.busy} onClick={async()=>{if(auditSelectionLimit>=auditSelectionResults.length)await pages.load();setAuditSelectionLimit(n=>n+100);}} className="w-full rounded-xl border p-2 text-xs font-bold">{pages.busy?'Carregando…':'Carregar mais 100'}</button>}
             </div>
             {lastBipFeedback && <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">{lastBipFeedback.message}</p>}
             <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs font-bold">
               <button type="button" disabled={isLoadingSectorProducts} onClick={() => { setAuditSelection(null); setLastBipFeedback(null); }} className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2.5">Voltar aos setores</button>
               <button type="button" disabled={isLoadingSectorProducts || !auditSelectionIds.size}
-                onClick={() => void handleStartAuditSession(auditSelection.type, auditSelection.products.filter(p => auditSelectionIds.has(p.id)))}
+                onClick={() => void handleStartAuditSession(auditSelection.type, pages.items.filter(p => auditSelectionIds.has(p.id)))}
                 className={`flex items-center gap-2 rounded-xl px-4 py-2.5 disabled:opacity-50 ${auditSelection.type === 'INVENTARIO' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'}`}><Play size={16}/>{isLoadingSectorProducts ? 'Iniciando...' : `${auditSelection.type === 'INVENTARIO' ? 'Iniciar Inventário' : 'Iniciar Auditoria'} (${auditSelectionIds.size})`}</button>
             </div>
           </section>

@@ -235,7 +235,10 @@ export const LojaTab: React.FC = () => {
   const [sectors, setSectors] = useState<{id:string;nome:string}[]>([]);
   const [newSectorName, setNewSectorName] = useState('');
   const [editingSectorId, setEditingSectorId] = useState<string | null>(null);
-  const [sectorMetrics, setSectorMetrics] = useState<Record<string,{avarias:number;rupturas:number}>>({});
+  type SectorStats = {sector:string;products:number;units:number;zero_stock:number;low_stock:number;expired_units:number;expiring_units:number;pending_reviews:number;damage_units:number};
+  const [sectorMetrics,setSectorMetrics]=useState<SectorStats[]>([]);
+  const [metricState,setMetricState]=useState<'loading'|'ready'|'error'>('loading');
+  const [metricRefresh,setMetricRefresh]=useState(0);
   const refreshSectors = async () => {
     const db=getDbClient(); if(!db || !currentLojaId)return;
     const {data,error}=await db.from('setores_loja').select('id,nome').eq('loja_id',currentLojaId).order('nome');
@@ -243,20 +246,20 @@ export const LojaTab: React.FC = () => {
   };
   useEffect(()=>{void refreshSectors();},[currentLojaId]);
   useEffect(()=>{
-    const db=getDbClient();if(!db||!currentLojaId)return;
-    let cancelled=false;
-    void Promise.all([
-      db.from('avarias_estoque').select('setor').eq('loja_id',currentLojaId).limit(5000),
-      db.from('produtos').select('setor,estoque,estoque_minimo').eq('loja_id',currentLojaId).limit(5000),
-    ]).then(([damaged,stock])=>{
-      if(cancelled)return;
-      const stats:Record<string,{avarias:number;rupturas:number}>={};
-      for(const row of damaged.data||[]){const key=String(row.setor||'NÃO DEFINIDO');(stats[key]??={avarias:0,rupturas:0}).avarias++;}
-      for(const row of stock.data||[]){const key=String(row.setor||'NÃO DEFINIDO');const x=stats[key]??={avarias:0,rupturas:0};if(Number(row.estoque)<=Number(row.estoque_minimo))x.rupturas++;}
-      setSectorMetrics(stats);
+    if(activeSubTab!=='resumo')return;
+    const db=getDbClient();
+    setSectorMetrics([]);
+    if(!db||!currentLojaId){setMetricState('error');return;}
+    let active=true;
+    setMetricState('loading');
+    void db.rpc('store_sector_performance',{p_store:currentLojaId}).then(({data,error})=>{
+      if(!active)return;
+      if(error){setMetricState('error');return;}
+      setSectorMetrics((data||[]).filter((row:SectorStats)=>row.sector!==SETOR_PREVENCAO));
+      setMetricState('ready');
     });
-    return ()=>{cancelled=true;};
-  },[currentLojaId]);
+    return ()=>{active=false;};
+  },[currentLojaId,activeSubTab,metricRefresh]);
   const saveSector=async()=>{
     const name=newSectorName.trim().toUpperCase();
     if(!name||name==='TODOS'||name==='GERAL'){setNotice({type:'error',text:'Informe um nome de setor válido.'});return;}
@@ -592,31 +595,17 @@ export const LojaTab: React.FC = () => {
           <OperationsPanelHeader
             icon={BarChart3}
             title="Desempenho por setor"
-            description="Acompanhe as avarias registradas e as rupturas atuais. A pontuação depende de histórico completo dos indicadores."
+            description="Saldo atual, validade conferida e perdas dos últimos 30 dias."
           />
-          {sectors.every(sector => sector.nome.trim().toUpperCase() === SETOR_PREVENCAO) ? (
-            <p className="rounded-2xl border border-dashed border-slate-200 p-5 text-center text-xs text-slate-500 dark:border-slate-700">Nenhum setor cadastrado.</p>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {sectors.filter(sector => sector.nome.trim().toUpperCase() !== SETOR_PREVENCAO).map(sector => (
-                <article key={sector.id} className="min-w-0 rounded-2xl border border-slate-200 p-3.5 shadow-sm dark:border-slate-800">
-                  <h4 className="flex items-center gap-2 break-words text-sm font-black text-slate-900 dark:text-white">
-                    <Tag className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />{sector.nome}
-                  </h4>
-                  <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                    <div className="rounded-xl bg-slate-50 p-2.5 dark:bg-slate-800">
-                      <dt className="text-slate-500 dark:text-slate-400">Avarias registradas</dt>
-                      <dd className="mt-1 text-lg font-black">{sectorMetrics[sector.nome]?.avarias ?? 0}</dd>
-                    </div>
-                    <div className="rounded-xl bg-slate-50 p-2.5 dark:bg-slate-800">
-                      <dt className="text-slate-500 dark:text-slate-400">Rupturas atuais</dt>
-                      <dd className="mt-1 text-lg font-black">{sectorMetrics[sector.nome]?.rupturas ?? 0}</dd>
-                    </div>
-                  </dl>
-                </article>
-              ))}
-            </div>
-          )}
+          <button type="button" disabled={metricState==='loading'} onClick={()=>setMetricRefresh(n=>n+1)} className="text-xs font-bold text-emerald-600">Atualizar indicadores</button>
+          {metricState==='error'?<p role="alert">Não foi possível consultar os indicadores.</p>:metricState==='loading'?<p>Carregando indicadores…</p>:!sectorMetrics.length?<p>Nenhum setor com dados.</p>:
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{sectorMetrics.map(row=>(
+            <article key={row.sector} className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
+              <h4 className="text-sm font-black">{row.sector}</h4>
+              <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+              {Object.entries({'Produtos cadastrados':row.products,'Unidades em estoque':row.units,'Produtos zerados':row.zero_stock,'Produtos com 1–10 un.':row.low_stock,'Unidades vencidas':row.expired_units,'Vencem hoje ou em até 7 dias (un.)':row.expiring_units,'Descartes pendentes (produtos)':row.pending_reviews,'Avarias em 30 dias (un.)':row.damage_units}).map(([label,value])=><div key={label} className="rounded-xl bg-slate-50 p-2 dark:bg-slate-800"><dt>{label}</dt><dd className="text-lg font-bold">{Number(value).toLocaleString('pt-BR')}</dd></div>)}
+              </dl>
+            </article>))}</div>}
         </section>
       )}
       {activeSubTab === 'setores' && (

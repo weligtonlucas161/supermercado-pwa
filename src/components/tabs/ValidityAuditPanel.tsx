@@ -1,6 +1,7 @@
+import { useAuditPages } from '../../hooks/useAuditPages';
 import {usage} from '../../services/usage';
 import { readAuditParticipation, writeAuditParticipation } from '../../services/auditParticipation';
-import { AUDIT_SESSION_MAX_INACTIVITY_MS } from '../../services/supabaseService';
+import { fetchProductsByIdsFromSupabase, AUDIT_SESSION_MAX_INACTIVITY_MS } from '../../services/supabaseService';
 import { ValidityModalFrame } from '../modals/ValidityModalFrame';
 import { OperationsPanelHeader } from '../common/OperationsPanelHeader';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -52,7 +53,6 @@ export function ValidityAuditPanel({
     setActiveTab,
     isScannerOpen,
     dashboardSummary,
-    loadProductsForSector,
     storeName,
     storeColor,
   } = useApp();
@@ -133,16 +133,8 @@ export function ValidityAuditPanel({
   const sectorCount = sectorProductCounts.get(sector) ?? 0;
 
   // Produtos candidatos na tela de seleção
-  const candidates = useMemo(
-    () =>
-      selectionSector
-        ? products.filter(
-            item => item.loja_id === store && item.category?.trim().toUpperCase() === selectionSector
-          )
-        : [],
-    [selectionSector, products, store]
-  );
-
+  const pages = useAuditPages(store || '', selectionSector || '', query, products);
+  const candidates = pages.items;
   const chosen = useMemo(() => candidates.filter(item => selectedIds.has(item.id)), [candidates, selectedIds]);
 
   const results = useMemo(
@@ -151,17 +143,18 @@ export function ValidityAuditPanel({
   );
 
   // Produtos da auditoria ativa
+  const [sessionProducts,setSessionProducts]=useState<Product[]>([]);
   const activeProducts = useMemo(
     () =>
       activeSector
-        ? products.filter(
+        ? (sessionProducts.length ? sessionProducts : products).filter(
             item =>
               selectedIds.has(item.id) &&
               item.loja_id === store &&
               item.category?.trim().toUpperCase() === activeSector
           )
         : [],
-    [activeSector, products, selectedIds, store]
+    [activeSector, products, sessionProducts, selectedIds, store]
   );
 
   const confirmedCount = activeProducts.filter(item => confirmed.has(item.id)).length;
@@ -195,13 +188,14 @@ export function ValidityAuditPanel({
     if (activeSector && !product && !isScannerOpen) input.current?.focus();
   }, [activeSector, product, isScannerOpen]);
 
-  // Hidrata os produtos do setor caso a auditoria seja restaurada após reload
   useEffect(() => {
-    if (!activeSector || !store) return;
-    void loadProductsForSector(activeSector).catch(err =>
-      console.warn('Falha ao carregar setor da auditoria de validade:', err)
-    );
-  }, [activeSector, store, loadProductsForSector]);
+    if (!activeSector || !store || sessionProducts.length || !selectedIds.size) return;
+    const controller=new AbortController();
+    void fetchProductsByIdsFromSupabase(store,[...selectedIds],controller.signal).then(rows=>{
+      if(!controller.signal.aborted)setSessionProducts(rows);
+    }).catch(()=>{if(!controller.signal.aborted)setError('Falha ao recuperar os itens da sessão.');});
+    return ()=>controller.abort();
+  }, [activeSector, store, selectedIds, sessionProducts.length]);
 
   // Consulta lotes já registrados do produto no modal
   useEffect(() => {
@@ -412,7 +406,7 @@ export function ValidityAuditPanel({
               value={query}
               onChange={event => {
                 setQuery(event.target.value);
-                setSelectionLimit(30);
+                setSelectionLimit(100);
               }}
               type="search"
               placeholder="Buscar por nome, marca, EAN, reduzido ou fornecedor..."
@@ -433,17 +427,14 @@ export function ValidityAuditPanel({
           <div className="flex gap-2 shrink-0">
             <button
               type="button"
-              disabled={results.length === 0}
-              onClick={() =>
-                setSelectedIds(current => {
-                  const next = new Set(current);
-                  for (const item of results) next.add(item.id);
-                  return next;
-                })
-              }
+              disabled={pages.busy || (!pages.more && !results.length)}
+              onClick={async () => {
+                const all=await pages.load(true);
+                if(all)setSelectedIds(current=>new Set([...current,...filterAndSortProductsBySearch(all,query).map(p=>p.id)]));
+              }}
               className={secondary}
             >
-              Selecionar filtrados ({results.length})
+              {query?'Selecionar filtrados':'Selecionar todo o estoque'}
             </button>
             {chosen.length > 0 && (
               <button
@@ -521,14 +512,15 @@ export function ValidityAuditPanel({
           </div>
         )}
 
-        {selectionLimit < results.length && (
+        {pages.error && <p role="alert">{pages.error}</p>}
+        {(pages.more || selectionLimit < results.length) && (
           <div className="text-center">
             <button
               type="button"
               className={secondary}
-              onClick={() => setSelectionLimit(limit => limit + 30)}
+              disabled={pages.busy} onClick={async()=>{if(selectionLimit>=results.length)await pages.load();setSelectionLimit(n=>n+100);}}
             >
-              Carregar mais (+30) • Restam {results.length - selectionLimit} itens
+              {pages.busy?'Carregando…':'Carregar mais 100'}
             </button>
           </div>
         )}
@@ -579,6 +571,7 @@ export function ValidityAuditPanel({
               setListFilter('');
               setVisibleCount(30);
               setStartedMs(nowMs);
+              setSessionProducts(chosen);
               setActiveSector(selectionSector);
               setSelectionSector('');
             }}
@@ -672,9 +665,8 @@ export function ValidityAuditPanel({
               setError('');
               setLoadingSector(true);
               try {
-                await loadProductsForSector(sector);
                 setQuery('');
-                setSelectionLimit(30);
+                setSelectionLimit(100);
                 setSelectedIds(new Set());
                 setSelectionSector(sector);
               } catch {

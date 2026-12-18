@@ -277,10 +277,13 @@ export const EstoqueTab: React.FC = () => {
     () => catalog.filter(allowed).map(p => ({ p, compiled: compileSearchEntry(p) })),
     [catalog, allowed],
   );
+  const [sectorFilter,setSectorFilter] = useState('');
+  const stockedSectors = useMemo(()=>Array.from(new Set(searchIndex.filter(({p})=>p.stock>0).map(({p})=>p.category.trim().toUpperCase()).filter(Boolean))).sort(),[searchIndex]);
+  const activeSectorFilter = stockedSectors.includes(sectorFilter)?sectorFilter:'';
   const ranked = useMemo(() => {
     const term = debouncedSearchTerm.trim();
     const entries = searchIndex
-      .filter(({ p, compiled }) => !term || scoreProductSearchMatch(p, term, compiled) > 0)
+      .filter(({ p, compiled }) => (!activeSectorFilter || p.category.trim().toUpperCase()===activeSectorFilter) && (!term || scoreProductSearchMatch(p, term, compiled) > 0))
       .map(({ p }) => p);
     const compareName = (a: Product, b: Product) => stockNameOrder.compare(a.name, b.name);
     const compareStock = (a: Product, b: Product) => a.stock - b.stock || compareName(a, b);
@@ -294,8 +297,8 @@ export const EstoqueTab: React.FC = () => {
       const bRupture = b.stock <= b.minStock || b.stock === 0;
       return Number(bRupture) - Number(aRupture) || compareStock(a, b);
     });
-  }, [searchIndex, debouncedSearchTerm, nearestExpiry, sortBy]);
-  useEffect(() => setPage(0), [debouncedSearchTerm, sortBy]);
+  }, [searchIndex, debouncedSearchTerm, nearestExpiry, sortBy, activeSectorFilter]);
+  useEffect(() => setPage(0), [debouncedSearchTerm, sortBy, activeSectorFilter]);
   const totalCount = ranked.length;
   const stockItems = useMemo(() => ranked.slice(0, (page + 1) * 50), [ranked, page]);
   const hasMore = stockItems.length < totalCount;
@@ -558,7 +561,9 @@ export const EstoqueTab: React.FC = () => {
         <span>💡 Gestos: <strong>arraste para a direita</strong> para marcar, confirmar ou cancelar a rebaixa, ou <strong>arraste para a esquerda</strong> (ou pressione) para remover.</span>
       </div>
 
-      {/* Busca, Filtro de Ordenação e Scanner Trigger */}
+      {stockedSectors.length>0 && ['TODOS','GERAL'].includes((currentUser?.setor||'').toUpperCase()) && <label className="flex items-center gap-2 text-xs font-bold">Setor
+        <select value={activeSectorFilter} onChange={e=>setSectorFilter(e.target.value)} className="rounded-xl border bg-white p-2 dark:bg-slate-800"><option value="">Todos os setores</option>{stockedSectors.map(name=><option key={name}>{name}</option>)}</select></label>}
+
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
           <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
