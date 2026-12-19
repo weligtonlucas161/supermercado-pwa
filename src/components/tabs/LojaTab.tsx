@@ -431,14 +431,14 @@ export const LojaTab: React.FC = () => {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base sm:text-lg font-black text-slate-900">
-                Gestão da Unidade: {storeName}
+                Gestão de Loja: {storeName}
               </h2>
               <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600">
                 Painel do Gerente
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Gerenciamento de funcionários, cargos operacionais, identidade e tema da loja
+              Acompanhamento da operação, equipe e configurações da unidade
             </p>
           </div>
         </div>
@@ -484,71 +484,17 @@ export const LojaTab: React.FC = () => {
       {/* Navegação entre Sub-Abas da Loja */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('resumo')}
-            aria-pressed={activeSubTab === 'resumo'}
-            className={`flex items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs font-bold transition ${
-              activeSubTab === 'resumo'
-                ? 'border-emerald-600 bg-emerald-600 text-white shadow-md shadow-emerald-600/20 ring-2 ring-emerald-500/30'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
-            }`}
-          >
-            <BarChart3 className="h-4 w-4" aria-hidden="true" />
-            Desempenho por setor
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('setores')}
-            aria-pressed={activeSubTab === 'setores'}
-            className={`flex items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs font-bold transition ${
-              activeSubTab === 'setores'
-                ? 'border-emerald-600 bg-emerald-600 text-white shadow-md shadow-emerald-600/20 ring-2 ring-emerald-500/30'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
-            }`}
-          >
-            <Tag className="h-4 w-4" aria-hidden="true" />
-            Gerenciar setores
-          </button>
-          <button
-            onClick={() => setActiveSubTab('funcionarios')}
-            className={`py-2 px-3.5 rounded-2xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-              activeSubTab === 'funcionarios'
-                ? 'bg-emerald-600 text-white shadow-md'
-                : 'bg-white dark:bg-slate-900 text-slate-600 border border-slate-200'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span>Funcionários da Loja ({storeEmployees.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveSubTab('cargos')}
-            className={`py-2 px-3.5 rounded-2xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-              activeSubTab === 'cargos'
-                ? 'bg-emerald-600 text-white shadow-md'
-                : 'bg-white dark:bg-slate-900 text-slate-600 border border-slate-200'
-            }`}
-          >
-            <Briefcase className="w-4 h-4" />
-            <span>Cargos e Permissões ({roles.length})</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setEditStoreName(storeName);
-              setEditStoreColor(storeColor);
-              setActiveSubTab('identidade');
-            }}
-            className={`py-2 px-3.5 rounded-2xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-              activeSubTab === 'identidade'
-                ? 'bg-emerald-600 text-white shadow-md'
-                : 'bg-white dark:bg-slate-900 text-slate-600 border border-slate-200'
-            }`}
-          >
-            <Palette className="w-4 h-4" />
-            <span>Identidade & Tema</span>
-          </button>
+          {([
+            ['resumo', 'Visão geral', BarChart3],
+            ['funcionarios', 'Gestão de pessoas', Users],
+            ['setores', 'Configuração da unidade', Tag],
+          ] as const).map(([id, label, Icon]) => {
+            const selected = id === 'resumo' ? activeSubTab === 'resumo' : id === 'funcionarios' ? ['funcionarios', 'cargos'].includes(activeSubTab) : ['setores', 'identidade'].includes(activeSubTab);
+            return <button key={id} type="button" aria-pressed={selected} onClick={() => setActiveSubTab(id)}
+              className={`flex items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs font-bold transition ${selected ? 'border-emerald-600 bg-emerald-600 text-white shadow-md' : 'border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'}`}>
+              <Icon className="h-4 w-4" aria-hidden="true" />{label}
+            </button>;
+          })}
         </div>
 
         {activeSubTab === 'funcionarios' && (
@@ -582,6 +528,20 @@ export const LojaTab: React.FC = () => {
           </button>
         )}
       </div>
+
+      {activeSubTab !== 'resumo' && (
+        <div className="flex flex-wrap gap-2">
+          {(activeSubTab === 'funcionarios' || activeSubTab === 'cargos'
+            ? [['funcionarios', 'Funcionários'], ['cargos', 'Cargos e permissões']] as const
+            : [['setores', 'Setores'], ['identidade', 'Identidade e tema']] as const
+          ).map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={activeSubTab === id} onClick={() => {
+              if (id === 'identidade') { setEditStoreName(storeName); setEditStoreColor(storeColor); }
+              setActiveSubTab(id);
+            }} className={`rounded-xl border px-3 py-2 text-xs font-bold ${activeSubTab === id ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'border-slate-200 bg-white text-slate-600 dark:bg-slate-900 dark:text-slate-300'}`}>{label}</button>
+          ))}
+        </div>
+      )}
 
       {activeSubTab === 'resumo' && (
         <section className="space-y-5 rounded-3xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-slate-800 dark:bg-slate-900">
