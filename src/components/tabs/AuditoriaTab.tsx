@@ -1,3 +1,4 @@
+import {radarRequest,requestRadarAudit} from '../../services/radarAudit';
 import { useAuditPages } from '../../hooks/useAuditPages';
 import {usage} from '../../services/usage';
 import { AuditTutorial, type AuditInterface } from './AuditTutorial';
@@ -361,6 +362,19 @@ export const AuditoriaTab: React.FC = () => {
   }, [activeSessionRupturas, listSearchQuery]);
 
   // Verifica se o operador atual é o criador da sessão ativa
+  useEffect(()=>{
+    const r=radarRequest;
+    if(!r)return;
+    requestRadarAudit(null);
+    if(r.actor!==operator.code || r.product.loja_id!==operator.loja_id || isAuditing || readAuditParticipation(auditKey))return;
+    const sector=r.product.category.toUpperCase() as SetorLoja;
+    if(!SETORES_DISPONIVEIS.includes(sector))return;
+    setActiveInterface(r.inventory?'inventario':'presenca');
+    setSelectedSetor(sector);
+    setAuditSelection({type:r.inventory?'INVENTARIO':'PRESENCA',sector,store:operator.loja_id,products:[]});
+    setAuditSelectionQuery(r.product.ean);
+    setAuditSelectionIds(new Set([r.product.id]));
+  },[operator.code,operator.loja_id,isAuditing,auditKey]);
   const myMatricula = operator.code || operator.matricula || '';
   const isSessionCreator = !sessionIniciadaPor || (
     sessionIniciadaPor.matricula && myMatricula

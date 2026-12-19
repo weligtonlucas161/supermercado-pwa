@@ -1,3 +1,4 @@
+import { ProductRadar } from './ProductRadar';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Search,
@@ -51,7 +52,7 @@ export const EstoqueTab: React.FC = () => {
     currentUser
   } = useApp();
   type SortOption = 'default' | 'qtd-asc' | 'name-asc';
-  type MainTab = 'estoque' | 'avarias' | 'rupturas';
+  type MainTab = 'radar' | 'estoque' | 'avarias' | 'rupturas';
 
   // =========================================================================
   // INTERFACES DO ESTOQUE: Estoque | Avarias | Rupturas
@@ -172,7 +173,7 @@ export const EstoqueTab: React.FC = () => {
         const items: Product[] = [];
         let lastId: string | undefined;
         while (true) {
-          let query = db.from('produtos').select('id,nome,codigo_barras,codigo_barras_secundario,plu,codigo_fornecedor,setor,departamento,quantidade,data_vencimento,loja_id,is_encrypted,ciphertext,iv,is_locked_for_edit,locked_by,locked_at,criado_em')
+          let query = db.from('produtos').select('id,nome,codigo_barras,codigo_barras_secundario,plu,codigo_fornecedor,setor,departamento,quantidade,data_vencimento,loja_id,is_encrypted,ciphertext,iv,is_locked_for_edit,locked_by,locked_at,criado_em,catalog_brand,expiry_review,last_stock_import')
             .eq('loja_id', activeLojaId).order('id', { ascending: true }).limit(500);
           if (lastId !== undefined) query = query.gt('id', lastId);
           const { data, error } = await query.abortSignal(controller.signal);
@@ -424,6 +425,7 @@ export const EstoqueTab: React.FC = () => {
               aria-hidden="true"
             />
             <h2 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
+              {mainTab === 'radar' && 'Inteligência de Produtos'}
               {mainTab === 'estoque' && 'Consulta de Estoque'}
               {mainTab === 'avarias' && 'Avarias do Estoque'}
               {mainTab === 'rupturas' && 'Controle de Rupturas'}
@@ -486,7 +488,7 @@ export const EstoqueTab: React.FC = () => {
           SWITCHER DAS INTERFACES DO ESTOQUE
           Estoque (verde) | Avarias (vermelho) | Rupturas (laranja)
       ===================================================================== */}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <button
           type="button"
           onClick={() => setMainTab('estoque')}
@@ -552,8 +554,10 @@ export const EstoqueTab: React.FC = () => {
             {ruptureCount} {ruptureCount === 1 ? 'crítico' : 'críticos'}
           </div>
         </button>
+        <button onClick={()=>setMainTab('radar')} className={'rounded-2xl border px-3 py-3 text-left text-xs font-bold '+(mainTab==='radar'?'bg-emerald-600 text-white':'bg-white dark:bg-slate-800')}>Inteligência<small className="block">Análise de giro e vendas</small></button>
       </div>
 
+      {mainTab==='radar' && <ProductRadar store={activeLojaId} products={searchIndex.map(x=>x.p)}/>}
       {mainTab === 'estoque' && (
         <>
       {/* Dica de Uso de Gestos */}
