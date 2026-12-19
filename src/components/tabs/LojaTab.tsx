@@ -178,13 +178,14 @@ export const LojaTab: React.FC = () => {
   const currentStore = stores.find(s => s.id === currentLojaId) || {
     id: currentLojaId,
     nome_loja: operator.store || 'Loja Principal',
-    limite_usuarios: 15,
+    limite_usuarios: 50,
     ativa: true,
   };
 
   const storeEmployees = employees.filter(e => e.loja_id === currentLojaId);
-  const userLimit = currentStore.limite_usuarios || 15;
-  const isLimitReached = storeEmployees.length >= userLimit;
+  const userLimit = currentStore.limite_usuarios || 50;
+  const activeOperators = storeEmployees.filter(e=>e.ativo && e.cargo.trim().toLowerCase()==="operador").length;
+  const isLimitReached = activeOperators >= userLimit;
 
   // Filtragem de funcionários
   const filteredEmployees = storeEmployees.filter(e => 
@@ -293,7 +294,7 @@ export const LojaTab: React.FC = () => {
       setNotice({ type: 'error', text: 'Informe o código do fornecedor.' });
       return;
     }
-    if (isLimitReached) {
+    if (isLimitReached && empCargo.trim().toLowerCase()==="operador") {
       setNotice({ type: 'error', text: 'Limite de usuários da loja atingido.' });
       return;
     }
@@ -447,17 +448,17 @@ export const LojaTab: React.FC = () => {
           <div className="flex justify-between text-xs font-bold mb-1">
             <span className="text-slate-500">Capacidade da Loja:</span>
             <span className={isLimitReached ? 'text-rose-500 font-black' : 'text-emerald-600 dark:text-emerald-400'}>
-              {storeEmployees.length} / {userLimit} usuários
+              {activeOperators} / {userLimit} operadores ativos
             </span>
           </div>
           <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
             <div 
               className={`h-full rounded-full transition-all ${isLimitReached ? 'bg-rose-500' : 'bg-emerald-500'}`}
-              style={{ width: `${Math.min(100, (storeEmployees.length / userLimit) * 100)}%` }}
+              style={{ width: `${Math.min(100, (activeOperators / userLimit) * 100)}%` }}
             />
           </div>
           <span className="text-[10px] text-slate-400 block mt-1">
-            {isLimitReached ? '⚠️ Limite máximo atingido' : `Disponível: ${userLimit - storeEmployees.length} licenças`}
+            {isLimitReached ? '⚠️ Limite máximo atingido' : `Disponível: ${userLimit - activeOperators} licenças`}
           </span>
         </div>
       </div>
@@ -553,16 +554,8 @@ export const LojaTab: React.FC = () => {
         {activeSubTab === 'funcionarios' && (
           <button
             onClick={() => {
-              if (isLimitReached) {
-                setNotice({ 
-                  type: 'warning', 
-                  text: `Você já atingiu o limite de ${userLimit} usuários contratados. Não é possível adicionar novos operadores nesta loja.` 
-                });
-                return;
-              }
               setIsEmployeeModalOpen(true);
             }}
-            disabled={isLimitReached}
             className="py-2 px-3.5 rounded-2xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-md flex items-center gap-1.5 transition cursor-pointer"
           >
             <UserPlus className="w-4 h-4" />

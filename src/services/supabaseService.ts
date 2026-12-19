@@ -517,7 +517,7 @@ export async function fetchStoresFromDatabase(): Promise<Store[]> {
         cnpj: d.cnpj ? decryptSingleField(String(d.cnpj)) : undefined,
         endereco: d.endereco ? decryptSingleField(String(d.endereco)) : undefined,
         telefone: d.telefone ? decryptSingleField(String(d.telefone)) : undefined,
-        limite_usuarios: validatePositiveInt(d.limite_usuarios, 15, 10000),
+        limite_usuarios: validatePositiveInt(d.limite_usuarios, 50, 10000),
         ativa: Boolean(d.ativa ?? true),
         cor_primaria: validateHexColor(d.cor_borda || d.cor_primaria, '#059669'),
         created_at: String(d.created_at || new Date().toISOString()),
@@ -542,7 +542,7 @@ export async function createStoreInDatabase(store: Store): Promise<{ success: bo
     cnpj: store.cnpj ? sanitizeText(store.cnpj, 32) : undefined,
     endereco: store.endereco ? sanitizeText(store.endereco, 200) : undefined,
     telefone: store.telefone ? sanitizeText(store.telefone, 32) : undefined,
-    limite_usuarios: validatePositiveInt(store.limite_usuarios, 15, 10000),
+    limite_usuarios: validatePositiveInt(store.limite_usuarios, 50, 10000),
     ativa: Boolean(store.ativa),
     cor_primaria: validateHexColor(store.cor_primaria, '#059669'),
   };
@@ -1194,7 +1194,7 @@ async function ensureStoreExists(lojaId: string): Promise<void> {
         nome_loja: `Loja ${lojaId}`,
         cor_borda: '#e11d48',
         ativa: true,
-        limite_usuarios: 15,
+        limite_usuarios: 50,
       });
     }
   } catch (err) {

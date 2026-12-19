@@ -450,7 +450,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: targetId,
             nome_loja: updates.nome_loja ?? storeName,
             cor_primaria: updates.cor_primaria ?? storeColor,
-            limite_usuarios: 15,
+            limite_usuarios: 50,
             ativa: true,
           },
           ...prev,

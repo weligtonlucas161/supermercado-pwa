@@ -130,7 +130,7 @@ export const AdminSaasScreen: React.FC = () => {
     if(activeTab==='lojas') void loadTelemetry();
   },[activeTab,stores.length,employees.length]);
   const [selectedStoreForDetails, setSelectedStoreForDetails] = useState<Store | null>(null);
-  const [editingUserLimit, setEditingUserLimit] = useState<number>(15);
+  const [editingUserLimit, setEditingUserLimit] = useState<number>(50);
   const [isSavingLimit, setIsSavingLimit] = useState(false);
   const [storeActiveSessions, setStoreActiveSessions] = useState<ActiveSession[]>([]);
   const [localStoreEmps, setLocalStoreEmps] = useState<StoreEmployee[]>([]);
@@ -159,7 +159,7 @@ export const AdminSaasScreen: React.FC = () => {
   const handleOpenStoreDetails = (store: Store) => {
     setLocalStoreEmps([]); setStoreActiveSessions([]);
     setSelectedStoreForDetails(store);
-    setEditingUserLimit(store.limite_usuarios || 15);
+    setEditingUserLimit(store.limite_usuarios || 50);
     loadStoreDetailsData(store.id);
   };
 
@@ -206,7 +206,7 @@ export const AdminSaasScreen: React.FC = () => {
   const [newStoreCnpj, setNewStoreCnpj] = useState('');
   const [newStoreAddress, setNewStoreAddress] = useState('');
   const [newStorePhone, setNewStorePhone] = useState('');
-  const [newStoreUserLimit, setNewStoreUserLimit] = useState(15);
+  const [newStoreUserLimit, setNewStoreUserLimit] = useState(50);
   const [newStoreColor, setNewStoreColor] = useState('#e11d48');
 
   // Form Novo / Edição de Perfil de Loja
@@ -328,7 +328,7 @@ export const AdminSaasScreen: React.FC = () => {
       setNewStoreCnpj('');
       setNewStoreAddress('');
       setNewStorePhone('');
-      setNewStoreUserLimit(15);
+      setNewStoreUserLimit(50);
       loadTelemetry();
     } else {
       setFeedbackMessage({ type: 'error', text: res.error || 'Erro ao criar loja no banco.' });
@@ -573,8 +573,8 @@ export const AdminSaasScreen: React.FC = () => {
                 {stores.map(store => {
                   const storeEmps = employees.filter(e => e.loja_id === store.id);
                   const storeMetrics = telemetry?.stores?.[store.id];
-                  const usersCount = storeMetrics ? storeMetrics.users_count : storeEmps.length;
-                  const limit = store.limite_usuarios || 15;
+                  const usersCount = storeEmps.filter(e=>e.ativo && e.cargo.trim().toLowerCase()==='operador').length;
+                  const limit = store.limite_usuarios || 50;
                   const percentUsed = Math.min(100, Math.round((usersCount / Math.max(1, limit)) * 100));
                   const isNearLimit = usersCount >= limit;
                   const productsCount = storeMetrics?.products_count ?? '—';
@@ -909,6 +909,7 @@ export const AdminSaasScreen: React.FC = () => {
         const storeEmps = localStoreEmps.length > 0 
           ? localStoreEmps 
           : employees.filter(e => e.loja_id === selectedStoreForDetails.id);
+        const operatorCount=storeEmps.filter(e=>e.ativo && e.cargo.trim().toLowerCase()==='operador').length;
         const gerentes = storeEmps.filter(
           e => e.cargo.toLowerCase().includes('gerente') || e.cargo.toLowerCase().includes('admin') || e.cargo.toLowerCase().includes('master')
         );
@@ -968,7 +969,7 @@ export const AdminSaasScreen: React.FC = () => {
                 <div>
                   <span className="text-[10px] font-bold text-slate-400 uppercase block">Cota de Usuários</span>
                   <span className="font-black text-rose-600 dark:text-rose-400 block">
-                    {storeEmps.length} / {selectedStoreForDetails.limite_usuarios} licenças
+                    {operatorCount} / {selectedStoreForDetails.limite_usuarios} vagas de operador
                   </span>
                 </div>
                 <div>
@@ -988,7 +989,7 @@ export const AdminSaasScreen: React.FC = () => {
                       <span>Limite Editável de Usuários (Cota)</span>
                     </span>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Em uso: <strong>{storeEmps.length}</strong> de <strong>{selectedStoreForDetails.limite_usuarios}</strong> licenças ({Math.max(0, selectedStoreForDetails.limite_usuarios - storeEmps.length)} vagas livres)
+                      Em uso: <strong>{operatorCount}</strong> de <strong>{selectedStoreForDetails.limite_usuarios}</strong> vagas de operador ({Math.max(0, selectedStoreForDetails.limite_usuarios - operatorCount)} vagas livres)
                     </p>
                   </div>
 
@@ -1028,14 +1029,14 @@ export const AdminSaasScreen: React.FC = () => {
                 <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      storeEmps.length >= selectedStoreForDetails.limite_usuarios
+                      operatorCount >= selectedStoreForDetails.limite_usuarios
                         ? 'bg-rose-600'
-                        : storeEmps.length >= selectedStoreForDetails.limite_usuarios * 0.8
+                        : operatorCount >= selectedStoreForDetails.limite_usuarios * 0.8
                         ? 'bg-amber-500'
                         : 'bg-emerald-500'
                     }`}
                     style={{
-                      width: `${Math.min(100, (storeEmps.length / Math.max(1, selectedStoreForDetails.limite_usuarios)) * 100)}%`
+                      width: `${Math.min(100, (operatorCount / Math.max(1, selectedStoreForDetails.limite_usuarios)) * 100)}%`
                     }}
                   />
                 </div>
@@ -1614,7 +1615,7 @@ export const AdminSaasScreen: React.FC = () => {
                     const count = employees.filter(e => e.loja_id === s.id && e.cargo.toLowerCase() !== 'saas_admin').length;
                     return (
                       <option key={s.id} value={s.id}>
-                        {s.nome_loja} ({count}/{s.limite_usuarios || 15} usuários contratados)
+                        {s.nome_loja} ({count}/{s.limite_usuarios || 50} usuários contratados)
                       </option>
                     );
                   })}
