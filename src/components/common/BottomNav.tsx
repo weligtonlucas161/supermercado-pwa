@@ -36,7 +36,7 @@ const NavItem: React.FC<NavItemProps> = ({ tabId, icon, label, active, zoomed, o
           </span>
         )}
       </div>
-      <span className="text-[10px] sm:text-[11px] mt-1 tracking-tight pointer-events-none">{label}</span>
+      <span className="text-[10px] sm:text-[11px] mt-1 tracking-tight pointer-events-none text-center leading-tight">{label}</span>
     </button>
   );
 };
@@ -117,7 +117,7 @@ export const BottomNav: React.FC = () => {
           <NavItem
             tabId="loja"
             icon={<Building2 className="w-5 h-5" />}
-            label="Loja"
+            label="Gestão de Loja"
             active={activeTab === 'loja'}
             zoomed={touchedTab === 'loja'}
             onClick={() => setActiveTab('loja')}
