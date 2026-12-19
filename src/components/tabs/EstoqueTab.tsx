@@ -12,6 +12,7 @@ import {
   AlertCircle,
   RefreshCw,
   PackageX,
+  ChartNoAxesCombined,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Product } from '../../types';
@@ -554,7 +555,23 @@ export const EstoqueTab: React.FC = () => {
             {ruptureCount} {ruptureCount === 1 ? 'crítico' : 'críticos'}
           </div>
         </button>
-        <button onClick={()=>setMainTab('radar')} className={'rounded-2xl border px-3 py-3 text-left text-xs font-bold '+(mainTab==='radar'?'bg-emerald-600 text-white':'bg-white dark:bg-slate-800')}>Inteligência<small className="block">Análise de giro e vendas</small></button>
+        <button
+          type="button"
+          onClick={() => setMainTab('radar')}
+          className={`px-3 py-3 rounded-2xl text-left transition-all cursor-pointer border ${
+            mainTab === 'radar'
+              ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/25 ring-2 ring-emerald-500/30'
+              : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-750'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <ChartNoAxesCombined className="w-4 h-4 shrink-0" />
+            <span className="text-xs font-black truncate">Inteligência</span>
+          </div>
+          <div className={`text-[10px] font-bold mt-0.5 ${mainTab === 'radar' ? 'text-emerald-100' : 'text-slate-400'}`}>
+            Análise de giro e vendas
+          </div>
+        </button>
       </div>
 
       {mainTab==='radar' && <ProductRadar store={activeLojaId} products={searchIndex.map(x=>x.p)}/>}
