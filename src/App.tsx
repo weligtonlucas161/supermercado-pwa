@@ -340,7 +340,7 @@ function AppContent() {
       <Header />
 
       {/* Conteúdo Principal Otimizado para Mobile vs Desktop */}
-      <main className="flex-1 p-3 sm:p-5 md:p-6 pb-44 sm:pb-48 max-w-6xl mx-auto w-full overflow-x-hidden">
+      <main className={'flex-1 p-3 sm:p-5 md:p-6 pb-44 sm:pb-48 mx-auto w-full overflow-x-hidden '+(activeTab==='loja'?'max-w-[1600px]':'max-w-6xl')}>
         <Suspense fallback={screenLoading}>
           {activeTab === 'inicio' && <InicioTab />}
           {activeTab === 'validade' && <ValidadeTab />}

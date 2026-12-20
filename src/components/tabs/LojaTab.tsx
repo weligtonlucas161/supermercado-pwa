@@ -1,5 +1,5 @@
 import { deleteStoreEmployee } from '../../services/supabaseService';
-import { OperationsPanelHeader } from '../common/OperationsPanelHeader';
+import { StoreOverview, PeopleMetrics, PanelTitle, Unavailable, panel, type Sales, type SectorStats } from '../loja/StoreManagementPanels';
 import React, { useState, useEffect } from 'react';
 import { 
   BarChart3,
@@ -22,7 +22,7 @@ import {
   Palette,
   Save,
   Sun,
-  Trash2
+  Trash2, Settings, Zap, Bell, Target, Mail, History, ClipboardCheck, ChevronRight, Plus
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { StoreEmployee, StoreRole, SETORES_DE_EQUIPE, SETOR_PREVENCAO, SetorLoja } from '../../types';
@@ -135,11 +135,15 @@ export const LojaTab: React.FC = () => {
     storeColor,
     updateStoreSettings,
     darkMode,
-    isDesktop 
+    isDesktop, setActiveTab
   } = useApp();
 
   const [activeSubTab, setActiveSubTab] = useState<'resumo' | 'funcionarios' | 'cargos' | 'setores' | 'identidade'>('resumo');
   const [searchTerm, setSearchTerm] = useState('');
+  const [sectorFilter,setSectorFilter]=useState('');
+  const [roleFilter,setRoleFilter]=useState('');
+  const [statusFilter,setStatusFilter]=useState('');
+  const [personPage,setPersonPage]=useState(0);
   const [editStoreName, setEditStoreName] = useState(storeName);
   const [editStoreColor, setEditStoreColor] = useState(storeColor);
   const [isSavingStoreSettings, setIsSavingStoreSettings] = useState(false);
@@ -188,10 +192,10 @@ export const LojaTab: React.FC = () => {
   const isLimitReached = activeOperators >= userLimit;
 
   // Filtragem de funcionários
-  const filteredEmployees = storeEmployees.filter(e => 
+  const filteredEmployees = storeEmployees.filter(e => (
     e.nome.toLowerCase().includes(searchTerm.toLowerCase()) ||
     e.matricula.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    e.cargo.toLowerCase().includes(searchTerm.toLowerCase())
+    e.cargo.toLowerCase().includes(searchTerm.toLowerCase())) && (!sectorFilter || (e.setor_restrito?.trim()||'NÃO DEFINIDO')===sectorFilter) && (!roleFilter || e.cargo===roleFilter) && (!statusFilter || e.ativo===(statusFilter==='active'))
   );
 
   const [deletingEmployeeId, setDeletingEmployeeId] = useState<string | null>(null);
@@ -236,10 +240,11 @@ export const LojaTab: React.FC = () => {
   const [sectors, setSectors] = useState<{id:string;nome:string}[]>([]);
   const [newSectorName, setNewSectorName] = useState('');
   const [editingSectorId, setEditingSectorId] = useState<string | null>(null);
-  type SectorStats = {sector:string;products:number;units:number;zero_stock:number;low_stock:number;expired_units:number;expiring_units:number;pending_reviews:number;damage_units:number};
   const [sectorMetrics,setSectorMetrics]=useState<SectorStats[]>([]);
   const [metricState,setMetricState]=useState<'loading'|'ready'|'error'>('loading');
   const [metricRefresh,setMetricRefresh]=useState(0);
+  const [sales,setSales]=useState<Sales>({items:[],trend:[]});
+  const [salesState,setSalesState]=useState<'loading'|'ready'|'error'>('loading');
   const refreshSectors = async () => {
     const db=getDbClient(); if(!db || !currentLojaId)return;
     const {data,error}=await db.from('setores_loja').select('id,nome').eq('loja_id',currentLojaId).order('nome');
@@ -249,16 +254,21 @@ export const LojaTab: React.FC = () => {
   useEffect(()=>{
     if(activeSubTab!=='resumo')return;
     const db=getDbClient();
-    setSectorMetrics([]);
-    if(!db||!currentLojaId){setMetricState('error');return;}
+    setSectorMetrics([]);setSales({items:[],trend:[]});
+    if(!db||!currentLojaId){setMetricState('error');setSalesState('error');return;}
     let active=true;
-    setMetricState('loading');
+    setMetricState('loading');setSalesState('loading');
+    void db.rpc('read_radar_sales',{p_store:currentLojaId,p_days:10}).then(({data,error})=>{
+      if(!active)return;
+      if(error){setSalesState('error');return;}
+      setSales({items:data?.items||[],trend:data?.trend||[]});setSalesState('ready');
+    },()=>{if(active)setSalesState('error');});
     void db.rpc('store_sector_performance',{p_store:currentLojaId}).then(({data,error})=>{
       if(!active)return;
       if(error){setMetricState('error');return;}
       setSectorMetrics((data||[]).filter((row:SectorStats)=>row.sector!==SETOR_PREVENCAO));
       setMetricState('ready');
-    });
+    },()=>{if(active)setMetricState('error');});
     return ()=>{active=false;};
   },[currentLojaId,activeSubTab,metricRefresh]);
   const saveSector=async()=>{
@@ -396,6 +406,19 @@ export const LojaTab: React.FC = () => {
     });
   };
 
+  const peopleView = activeSubTab === 'funcionarios' || activeSubTab === 'cargos';
+  const visibleEmployees = groupedEmployees.flatMap(([,members])=>members);
+  const pageCount = Math.max(1,Math.ceil(visibleEmployees.length/8));
+  const page = Math.min(personPage,pageCount-1);
+  const pageEmployees = visibleEmployees.slice(page*8,page*8+8);
+  const createRole = () => {
+    setEditingRole(null);setRoleNome('');setRoleDescricao('');setRolePodeAuditar(true);
+    setRolePodeAjustarEstoque(true);setRolePodeImportarPlanilha(false);
+    setRolePodeGerenciarValidade(true);setRoleSetorRestrito('TODOS');setIsRoleModalOpen(true);
+  };
+  const control = 'min-w-0 rounded-xl border border-slate-200 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-700 dark:text-slate-200';
+  const action = 'flex items-center gap-2 rounded-xl border border-slate-200 bg-white dark:bg-slate-800 p-3 text-sm font-bold text-left hover:border-emerald-500 shadow-sm';
+  const liveEmployees = storeEmployees.filter(e=>!deletedEmployeeIds.includes(e.id));
   return (
     <>
       {createdCredentials && (
@@ -409,7 +432,7 @@ export const LojaTab: React.FC = () => {
           <button type="button" onClick={() => setCreatedCredentials(null)} className="ml-2 px-3 py-2 rounded-lg border">Ocultar</button>
         </div>
       )}
-    <div className="space-y-5 animate-in fade-in duration-150">
+    <div className="space-y-3.5 animate-in fade-in duration-150">
       
       {/* Header Gestão de Loja */}
       <div
@@ -430,8 +453,8 @@ export const LojaTab: React.FC = () => {
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base sm:text-lg font-black text-slate-900">
-                Gestão de Loja: {storeName}
+              <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                Gestão da Unidade: {storeName}
               </h2>
               <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600">
                 Painel do Gerente
@@ -444,7 +467,7 @@ export const LojaTab: React.FC = () => {
         </div>
 
         {/* Indicador de Capacidade de Usuários da Loja */}
-        <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-700/80 min-w-[210px]">
+        <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-700/80 w-full md:w-auto md:min-w-[290px]">
           <div className="flex justify-between text-xs font-bold mb-1">
             <span className="text-slate-500">Capacidade da Loja:</span>
             <span className={isLimitReached ? 'text-rose-500 font-black' : 'text-emerald-600 dark:text-emerald-400'}>
@@ -481,89 +504,38 @@ export const LojaTab: React.FC = () => {
         </div>
       )}
 
-      {/* Navegação entre Sub-Abas da Loja */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-        <div className="flex flex-wrap gap-2">
-          {([
-            ['resumo', 'Visão geral', BarChart3],
-            ['funcionarios', 'Gestão de pessoas', Users],
-            ['setores', 'Configuração da unidade', Tag],
-          ] as const).map(([id, label, Icon]) => {
-            const selected = id === 'resumo' ? activeSubTab === 'resumo' : id === 'funcionarios' ? ['funcionarios', 'cargos'].includes(activeSubTab) : ['setores', 'identidade'].includes(activeSubTab);
-            return <button key={id} type="button" aria-pressed={selected} onClick={() => setActiveSubTab(id)}
-              className={`flex items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs font-bold transition ${selected ? 'border-emerald-600 bg-emerald-600 text-white shadow-md' : 'border-slate-200 bg-white text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'}`}>
-              <Icon className="h-4 w-4" aria-hidden="true" />{label}
-            </button>;
-          })}
-        </div>
-
-        {activeSubTab === 'funcionarios' && (
-          <button
-            onClick={() => {
-              setIsEmployeeModalOpen(true);
-            }}
-            className="py-2 px-3.5 rounded-2xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-md flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>Adicionar Funcionário</span>
-          </button>
-        )}
-        {activeSubTab === 'cargos' && (
-          <button
-            onClick={() => {
-              setEditingRole(null);
-              setRoleNome('');
-              setRoleDescricao('');
-              setRolePodeAuditar(true);
-              setRolePodeAjustarEstoque(true);
-              setRolePodeImportarPlanilha(false);
-              setRolePodeGerenciarValidade(true);
-              setRoleSetorRestrito('TODOS');
-              setIsRoleModalOpen(true);
-            }}
-            className="py-2 px-3.5 rounded-2xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <Briefcase className="w-4 h-4" />
-            <span>Novo Cargo</span>
-          </button>
-        )}
-      </div>
-
-      {activeSubTab !== 'resumo' && (
-        <div className="flex flex-wrap gap-2">
-          {(activeSubTab === 'funcionarios' || activeSubTab === 'cargos'
-            ? [['funcionarios', 'Funcionários'], ['cargos', 'Cargos e permissões']] as const
-            : [['setores', 'Setores'], ['identidade', 'Identidade e tema']] as const
-          ).map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={activeSubTab === id} onClick={() => {
-              if (id === 'identidade') { setEditStoreName(storeName); setEditStoreColor(storeColor); }
-              setActiveSubTab(id);
-            }} className={`rounded-xl border px-3 py-2 text-xs font-bold ${activeSubTab === id ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'border-slate-200 bg-white text-slate-600 dark:bg-slate-900 dark:text-slate-300'}`}>{label}</button>
-          ))}
-        </div>
-      )}
-
-      {activeSubTab === 'resumo' && (
-        <section className="space-y-5 rounded-3xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-          <OperationsPanelHeader
-            icon={BarChart3}
-            title="Desempenho por setor"
-            description="Saldo atual, validade conferida e perdas dos últimos 30 dias."
-          />
-          <button type="button" disabled={metricState==='loading'} onClick={()=>setMetricRefresh(n=>n+1)} className="text-xs font-bold text-emerald-600">Atualizar indicadores</button>
-          {metricState==='error'?<p role="alert">Não foi possível consultar os indicadores.</p>:metricState==='loading'?<p>Carregando indicadores…</p>:!sectorMetrics.length?<p>Nenhum setor com dados.</p>:
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{sectorMetrics.map(row=>(
-            <article key={row.sector} className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
-              <h4 className="text-sm font-black">{row.sector}</h4>
-              <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
-              {Object.entries({'Produtos cadastrados':row.products,'Unidades em estoque':row.units,'Produtos zerados':row.zero_stock,'Produtos com 1–10 un.':row.low_stock,'Unidades vencidas':row.expired_units,'Vencem hoje ou em até 7 dias (un.)':row.expiring_units,'Descartes pendentes (produtos)':row.pending_reviews,'Avarias em 30 dias (un.)':row.damage_units}).map(([label,value])=><div key={label} className="rounded-xl bg-slate-50 p-2 dark:bg-slate-800"><dt>{label}</dt><dd className="text-lg font-bold">{Number(value).toLocaleString('pt-BR')}</dd></div>)}
-              </dl>
-            </article>))}</div>}
+      <nav aria-label="Gestão de Loja" className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        {([['resumo','Visão geral',BarChart3],['funcionarios','Gestão de pessoas',Users],['setores','Configuração da unidade',Settings]] as const).map(([id,label,Icon])=>{
+          const selected=id==='resumo'?activeSubTab==='resumo':id==='funcionarios'?peopleView:!peopleView&&activeSubTab!=='resumo';
+          return <button key={id} type="button" aria-pressed={selected} onClick={()=>{if(id==='setores'){setEditStoreName(storeName);setEditStoreColor(storeColor);}setActiveSubTab(id);}} className={'rounded-full border flex items-center justify-center gap-2 py-2.5 px-3 text-sm font-bold shadow-sm '+(selected?'bg-gradient-to-r from-emerald-600 to-emerald-700 border-emerald-500 ring-2 ring-emerald-200 text-white':'border-slate-200 bg-white dark:bg-slate-900 dark:border-slate-700 text-slate-700')}>
+            <Icon className="w-5 h-5 shrink-0"/>{label}
+          </button>;
+        })}
+      </nav>
+      {activeSubTab==='resumo'&&<StoreOverview rows={sectorMetrics} state={metricState} sales={sales} salesState={salesState} refresh={()=>setMetricRefresh(n=>n+1)} navigate={setActiveTab}/>}
+      {peopleView&&<div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_270px] items-start">
+        <PeopleMetrics employees={liveEmployees} limit={userLimit} operators={activeOperators}/>
+        <aside className={panel+' grid gap-2'}>
+          <button type="button" onClick={()=>setIsEmployeeModalOpen(true)} className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 p-3 text-sm font-bold text-white hover:bg-emerald-700"><UserPlus className="w-5 h-5"/>Adicionar funcionário</button>
+          <button type="button" onClick={()=>setActiveSubTab(activeSubTab==='cargos'?'funcionarios':'cargos')} className={action}><ShieldCheck className="w-5 h-5 text-slate-500"/>{activeSubTab==='cargos'?'Voltar aos colaboradores':'Gerenciar cargos e permissões'}</button>
+          <div className="flex items-center gap-2 rounded-xl border border-slate-200 p-3 text-xs text-slate-500"><ClipboardCheck className="w-5 h-5 shrink-0"/>Atribuição de tarefas indisponível</div>
+        </aside>
+      </div>}
+      {(activeSubTab==='setores'||activeSubTab==='identidade')&&<>
+        <section className={panel}>
+          <PanelTitle icon={Settings} title="Configuração da unidade" subtitle="Gerencie os setores, a identidade e as preferências da loja."/>
+          <div className="border-t border-slate-100 pt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4 items-center">
+            <div className="flex items-center gap-2"><Zap className="text-emerald-600 w-6 h-6"/><div><b className="text-sm">Ações rápidas</b><p className="text-xs text-slate-500">Configurações da unidade</p></div></div>
+            <button type="button" onClick={()=>{setEditingSectorId(null);setNewSectorName('');document.getElementById('store-sector-name')?.focus();}} className={action+' border-emerald-200 bg-emerald-50/70'}><Plus className="text-emerald-600"/>Criar setor</button>
+            <div className="rounded-xl border border-slate-200 p-3 flex items-center gap-2 text-xs text-slate-500"><Target className="w-5 h-5"/>Metas · indisponível</div>
+            <div className="rounded-xl border border-slate-200 p-3 flex items-center gap-2 text-xs text-slate-500"><Bell className="w-5 h-5"/>Alertas · indisponível</div>
+          </div>
         </section>
-      )}
-      {activeSubTab === 'setores' && (
-        <section className="space-y-5 rounded-3xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-          <OperationsPanelHeader icon={Tag} title="Gerenciar setores" description="Cadastre ou renomeie os setores da loja." />
+      </>}
+      {(activeSubTab==='setores'||activeSubTab==='identidade')&&<div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3 items-start">
+      {(activeSubTab === 'setores'||activeSubTab==='identidade') && (
+        <section className={panel+" space-y-3"}>
+          <PanelTitle icon={Tag} title="Setores da loja" subtitle="Cadastre ou renomeie os setores da loja." />
           <form className="space-y-2" onSubmit={event => { event.preventDefault(); void saveSector(); }}>
             <label htmlFor="store-sector-name" className="text-xs font-bold text-slate-900 dark:text-white">Nome do setor</label>
             <div className="flex flex-col gap-2 sm:flex-row">
@@ -578,18 +550,19 @@ export const LojaTab: React.FC = () => {
           <div className="space-y-2">
             {sectors.length === 0 && <p className="rounded-2xl border border-dashed border-slate-200 p-5 text-center text-xs text-slate-500 dark:border-slate-700">Nenhum setor cadastrado.</p>}
             {sectors.map(sector => (
-              <div key={sector.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 p-3.5 shadow-sm dark:border-slate-800">
+              <div key={sector.id} className="flex flex-wrap items-center justify-between gap-1 rounded-xl border border-slate-200 p-2 dark:border-slate-800">
                 <strong className="flex min-w-0 items-center gap-2 break-words text-sm text-slate-900 dark:text-white">
                   <Tag className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />{sector.nome}
                 </strong>
+                <span className="text-[11px] text-slate-500">{liveEmployees.filter(e=>e.setor_restrito===sector.nome).length} pessoas</span>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" onClick={() => { setEditingSectorId(sector.id); setNewSectorName(sector.nome); }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200">
-                    <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />Editar
+                    <Edit2 className="h-3.5 w-3.5" aria-hidden="true" /><span className="sr-only">Editar {sector.nome}</span>
                   </button>
                   <button type="button" onClick={() => void deleteSector(sector)}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-50 dark:border-rose-900 dark:text-rose-400">
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />Excluir
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /><span className="sr-only">Excluir {sector.nome}</span>
                   </button>
                 </div>
               </div>
@@ -598,183 +571,9 @@ export const LojaTab: React.FC = () => {
         </section>
       )}
       {/* =================================================================== */}
-      {/* SUB-ABA 1: FUNCIONÁRIOS DA LOJA */}
-      {/* =================================================================== */}
-      {activeSubTab === 'funcionarios' && (
-        <div className="space-y-4">
-          {/* Busca */}
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Buscar operador por nome, matrícula ou cargo..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 rounded-2xl text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-            />
-          </div>
-
-          {filteredEmployees.length === 0 ? (
-            <div className="text-center py-12 rounded-3xl bg-white dark:bg-slate-800/60 border border-dashed border-slate-200 dark:border-slate-700">
-              <Users className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-              <p className="text-xs font-bold text-slate-600 dark:text-slate-300">Nenhum funcionário encontrado</p>
-              <p className="text-[11px] text-slate-400 mt-0.5">Clique em "Adicionar Funcionário" para cadastrar seu primeiro operador.</p>
-            </div>
-          ) : (
-            <div className="space-y-5" key={employeeListVersion}>
-              {groupedEmployees.map(([sector, members]) => (
-                <section key={sector} className="space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-2">
-                    <h3 className="text-sm font-extrabold text-slate-800 dark:text-white flex items-center gap-2"><Tag className="w-4 h-4 text-emerald-600" />{sector === 'TODOS' ? 'Acesso a todos os setores' : `Setor: ${sector}`}</h3>
-                    <span className="text-xs text-slate-500">{members.length} usuário(s)</span>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {members.map(emp => (
-                <div 
-                  key={emp.id}
-                  onClick={() => setSelectedEmployeeForDetail(emp)}
-                  className={`p-4 rounded-3xl border transition-all cursor-pointer hover:border-emerald-500/50 hover:shadow-md active:scale-[0.99] ${
-                    emp.ativo
-                      ? 'bg-white dark:bg-slate-850 border-slate-200/80 dark:border-slate-750 shadow-sm'
-                      : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 opacity-60'
-                  }`}
-                  title="Clique para ver senha, detalhes e editar permissões"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h4 className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
-                        {emp.nome}
-                      </h4>
-                      <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold font-mono">
-                        Matrícula: {emp.matricula}
-                      </p>
-                    </div>
-
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleEmployeeStatus(emp.id, !emp.ativo);
-                      }}
-                      className={`text-[10px] font-black px-2.5 py-1 rounded-full cursor-pointer transition ${
-                        emp.ativo
-                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
-                          : 'bg-rose-500/15 text-rose-600 hover:bg-rose-500/25'
-                      }`}
-                    >
-                      {emp.ativo ? '✓ Ativo' : 'Inativo'}
-                    </button>
-                    <button type="button" disabled={deletingEmployeeId === emp.id}
-                      onClick={event => { event.stopPropagation(); void handleDeleteEmployee(emp); }}
-                      className="rounded-xl p-1.5 text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-900/30 disabled:opacity-40"
-                      title="Excluir usuário definitivamente"><Trash2 className="w-4 h-4" /></button>
-                  </div>
-
-                  <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs space-y-1">
-                    <p className="text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-                      <Briefcase className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>Cargo: <strong>{emp.cargo}</strong></span>
-                    </p>
-
-                    {/* Permissão de Setor Específica */}
-                    <div className="flex items-center gap-1.5 pt-1">
-                      <Tag className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                      <span className="text-slate-500">Demanda:</span>
-                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
-                        emp.setor_restrito === 'TODOS' || !emp.setor_restrito
-                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                          : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
-                      }`}>
-                        {emp.setor_restrito === 'TODOS' || !emp.setor_restrito ? 'Acesso Global (Todos)' : `Somente Setor: ${emp.setor_restrito}`}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              ))}
-                  </div>
-                </section>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* =================================================================== */}
-      {/* SUB-ABA 2: CARGOS E PERMISSÕES */}
-      {/* =================================================================== */}
-      {activeSubTab === 'cargos' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {roles.map(role => (
-              <div 
-                key={role.id}
-                className="p-4 rounded-3xl bg-white dark:bg-slate-850 border border-slate-200/80 dark:border-slate-750 shadow-sm space-y-3"
-              >
-                <div className="flex items-start justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="p-2 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-                      <Briefcase className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h4 className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white">
-                        {role.nome}
-                      </h4>
-                      {role.descricao && (
-                        <p className="text-[11px] text-slate-400 line-clamp-1">{role.descricao}</p>
-                      )}
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={() => openEditRoleModal(role)}
-                    className="p-1.5 rounded-xl text-slate-400 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                    title="Editar Cargo"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {/* Tags de Permissões */}
-                <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">Auditoria de Presença:</span>
-                    <span className={role.permissoes.pode_auditar ? 'text-emerald-600 font-bold' : 'text-slate-400'}>
-                      {role.permissoes.pode_auditar ? '✓ Permitido' : '✕ Bloqueado'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">Ajuste de Estoque:</span>
-                    <span className={role.permissoes.pode_ajustar_estoque ? 'text-emerald-600 font-bold' : 'text-slate-400'}>
-                      {role.permissoes.pode_ajustar_estoque ? '✓ Permitido' : '✕ Bloqueado'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">Importação de Planilhas:</span>
-                    <span className={role.permissoes.pode_importar_planilha ? 'text-emerald-600 font-bold' : 'text-slate-400'}>
-                      {role.permissoes.pode_importar_planilha ? '✓ Permitido' : '✕ Bloqueado'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-500">Setores Autorizados:</span>
-                    <span className="font-bold text-slate-700 dark:text-slate-300">
-                      {role.permissoes.setores_permitidos?.length 
-                        ? role.permissoes.setores_permitidos.join(', ') 
-                        : 'Todos os setores'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* =================================================================== */}
       {/* SUB-ABA 3: IDENTIDADE DA LOJA & SELEÇÃO HORIZONTAL RGB */}
       {/* =================================================================== */}
-      {activeSubTab === 'identidade' && (() => {
+      {(activeSubTab === 'setores'||activeSubTab==='identidade') && (() => {
         const normalizedColor = normalizeHexColor(editStoreColor);
         const rgb = hexToRgb(normalizedColor);
         const hsl = rgbToHsl(rgb);
@@ -791,7 +590,7 @@ export const LojaTab: React.FC = () => {
         return (
           <form
             onSubmit={handleSaveStoreIdentity}
-            className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-5 max-w-2xl"
+            className={panel+" space-y-3"}
           >
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
@@ -803,7 +602,7 @@ export const LojaTab: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                    Identidade Visual da Loja
+                    Identidade visual e tema
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Personalize o nome exibido na barra superior e a cor decorativa da unidade.
@@ -832,7 +631,7 @@ export const LojaTab: React.FC = () => {
             </div>
 
             {/* Seleção Horizontal RGB */}
-            <div className="space-y-4 text-xs">
+            <details className="space-y-3 text-xs"><summary className="cursor-pointer font-bold text-slate-700">Cor principal · {normalizedColor.toUpperCase()}</summary>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <span className="font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider text-[10px] block">
@@ -1007,7 +806,7 @@ export const LojaTab: React.FC = () => {
                   Aplicada sutilmente nos detalhes visuais da unidade.
                 </span>
               </div>
-            </div>
+            </details>
 
             <div className="flex items-center justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
@@ -1022,6 +821,105 @@ export const LojaTab: React.FC = () => {
           </form>
         );
       })()}
+
+      <section className={panel}><PanelTitle icon={Target} title="Metas operacionais por setor"/><Unavailable>Metas de vendas, giro e perdas ainda não são configuráveis.</Unavailable></section>
+      <section className={panel}><PanelTitle icon={Bell} title="Parâmetros de alertas"/><Unavailable>Os limites atuais são definidos pelo sistema. Personalização indisponível.</Unavailable></section>
+      <section className={panel}><PanelTitle icon={Mail} title="Preferências de notificações"/><Unavailable>Preferências por unidade ainda não disponíveis.</Unavailable></section>
+      <section className={panel}><PanelTitle icon={History} title="Histórico de alterações"/><Unavailable>Histórico de configurações ainda não disponível.</Unavailable></section>
+      </div>}
+      {activeSubTab==='funcionarios'&&<div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_270px] items-start">
+       <section className={panel}><div className="flex flex-wrap items-center justify-between gap-2"><PanelTitle icon={Users} title={'Colaboradores da unidade ('+liveEmployees.length+')'}/></div>
+        <div className="grid grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr] gap-2 mb-3">
+          <div className="relative col-span-2 lg:col-span-1"><Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400"/><input aria-label="Buscar colaborador" placeholder="Nome, matrícula ou cargo" className={control+' w-full pl-9'} value={searchTerm} onChange={e=>{setSearchTerm(e.target.value);setPersonPage(0);}}/></div>
+          <select aria-label="Filtrar setor" className={control} value={sectorFilter} onChange={e=>{setSectorFilter(e.target.value);setPersonPage(0);}}><option value="">Todos os setores</option>{[...new Set(liveEmployees.map(e=>e.setor_restrito?.trim()||'NÃO DEFINIDO'))].sort().map(x=><option key={x}>{x}</option>)}</select>
+          <select aria-label="Filtrar cargo" className={control} value={roleFilter} onChange={e=>{setRoleFilter(e.target.value);setPersonPage(0);}}><option value="">Todos os cargos</option>{[...new Set(liveEmployees.map(e=>e.cargo))].sort().map(x=><option key={x}>{x}</option>)}</select>
+          <select aria-label="Filtrar status" className={control} value={statusFilter} onChange={e=>{setStatusFilter(e.target.value);setPersonPage(0);}}><option value="">Todos os status</option><option value="active">Ativos</option><option value="inactive">Inativos</option></select>
+        </div>
+        {!pageEmployees.length?<Unavailable>Nenhum colaborador encontrado.</Unavailable>:<div>
+          <div className="hidden md:grid grid-cols-[1.4fr_1fr_1fr_1fr_auto] gap-2 bg-slate-100 rounded-t-xl px-3 py-2 text-xs text-slate-600 font-semibold"><span>Colaborador / matrícula</span><span>Cargo</span><span>Setor</span><span>Status</span><span>Ações</span></div>
+          {pageEmployees.map(emp=><article key={emp.id} className="grid grid-cols-2 md:grid-cols-[1.4fr_1fr_1fr_1fr_auto] gap-2 items-center p-2.5 border-b border-slate-100 text-xs rounded-xl hover:bg-slate-50">
+            <button type="button" onClick={()=>setSelectedEmployeeForDetail(emp)} className="flex items-center gap-2 text-left col-span-2 md:col-span-1 min-w-0"><span className="shrink-0 w-8 h-8 grid place-items-center rounded-full bg-emerald-100 text-emerald-800 font-black">{emp.nome.split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase()}</span><span className="min-w-0"><strong className="block break-words">{emp.nome}</strong><span className="text-[10px] text-slate-500 break-all">{emp.matricula}</span></span></button>
+            <span className="break-words">{emp.cargo}</span><span className="break-words">{emp.setor_restrito==='TODOS'?'Acesso geral':emp.setor_restrito||'Não definido'}</span>
+            <button type="button" aria-label={(emp.ativo?'Desativar ':'Ativar ')+emp.nome} onClick={()=>toggleEmployeeStatus(emp.id,!emp.ativo)} className={'justify-self-start rounded-full px-3 py-1 font-bold '+(emp.ativo?'bg-emerald-100 text-emerald-800':'bg-rose-100 text-rose-700')}>{emp.ativo?'Ativo':'Inativo'}</button>
+            <div className="flex gap-1 justify-end"><button type="button" aria-label={'Editar '+emp.nome} onClick={()=>setSelectedEmployeeForDetail(emp)} className="p-2 rounded-lg text-slate-600 hover:bg-slate-100"><Edit2 className="w-4 h-4"/></button><button type="button" aria-label={'Excluir '+emp.nome} disabled={deletingEmployeeId===emp.id} onClick={()=>void handleDeleteEmployee(emp)} className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40"><Trash2 className="w-4 h-4"/></button></div>
+          </article>)}
+        </div>}
+        <div className="pt-3 flex items-center justify-between gap-2 text-xs text-slate-500"><span>Exibindo {pageEmployees.length} de {visibleEmployees.length} colaboradores</span><div className="flex items-center gap-2"><button type="button" aria-label="Página anterior" disabled={page===0} onClick={()=>setPersonPage(page-1)} className={control+' disabled:opacity-40'}>‹</button><b>{page+1} / {pageCount}</b><button type="button" aria-label="Próxima página" disabled={page+1>=pageCount} onClick={()=>setPersonPage(page+1)} className={control+' disabled:opacity-40'}>›</button></div></div>
+       </section>
+       <aside className={panel}><PanelTitle icon={ClipboardCheck} title="Pendências da equipe"/><Unavailable>Não há módulo de tarefas integrado.</Unavailable><div className="mt-2 text-xs"><button type="button" onClick={()=>{setStatusFilter('inactive');setPersonPage(0);}} className="w-full flex items-center justify-between rounded-xl bg-rose-50 text-rose-700 p-3 font-bold">Contas inativas <span>{liveEmployees.filter(e=>!e.ativo).length} ›</span></button></div></aside>
+      </div>}
+      {/* =================================================================== */}
+      {/* SUB-ABA 2: CARGOS E PERMISSÕES */}
+      {/* =================================================================== */}
+      {activeSubTab === 'cargos' && (
+        <section className={panel+' space-y-3'}><div className="flex flex-wrap items-start justify-between gap-2"><PanelTitle icon={ShieldCheck} title="Cargos e permissões"/><button type="button" onClick={createRole} className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white">Novo cargo</button></div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {roles.map(role => (
+              <div 
+                key={role.id}
+                className="p-4 rounded-3xl bg-white dark:bg-slate-850 border border-slate-200/80 dark:border-slate-750 shadow-sm space-y-3"
+              >
+                <div className="flex items-start justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="p-2 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+                      <Briefcase className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white">
+                        {role.nome}
+                      </h4>
+                      {role.descricao && (
+                        <p className="text-[11px] text-slate-400 line-clamp-1">{role.descricao}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => openEditRoleModal(role)}
+                    className="p-1.5 rounded-xl text-slate-400 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    title="Editar Cargo"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Tags de Permissões */}
+                <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Auditoria de Presença:</span>
+                    <span className={role.permissoes.pode_auditar ? 'text-emerald-600 font-bold' : 'text-slate-400'}>
+                      {role.permissoes.pode_auditar ? '✓ Permitido' : '✕ Bloqueado'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Ajuste de Estoque:</span>
+                    <span className={role.permissoes.pode_ajustar_estoque ? 'text-emerald-600 font-bold' : 'text-slate-400'}>
+                      {role.permissoes.pode_ajustar_estoque ? '✓ Permitido' : '✕ Bloqueado'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Importação de Planilhas:</span>
+                    <span className={role.permissoes.pode_importar_planilha ? 'text-emerald-600 font-bold' : 'text-slate-400'}>
+                      {role.permissoes.pode_importar_planilha ? '✓ Permitido' : '✕ Bloqueado'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Setores Autorizados:</span>
+                    <span className="font-bold text-slate-700 dark:text-slate-300">
+                      {role.permissoes.setores_permitidos?.length 
+                        ? role.permissoes.setores_permitidos.join(', ') 
+                        : 'Todos os setores'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Modal Adicionar Funcionário */}
       {isEmployeeModalOpen && (
